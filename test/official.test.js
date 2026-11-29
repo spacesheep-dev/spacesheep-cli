@@ -126,3 +126,76 @@ test("official: a harness start refreshes once a day, in the background, and onl
   assert.deepStrictEqual(runs.map((r) => [r.args, r.o.detached, r.o.stdio]), [[["/x/spacesheep.js", "skills", "refresh", "--quiet"], true, "ignore"]]);
   assert.strictEqual(go(1e12 + O.REFRESH_EVERY_MS + 1000), false, "the stamp moved first: a second harness starting now starts none");
 });
+
+/** The fake store, with `during(name)` run while the folder is being fetched (another process at work). */
+function racing(live, during) {
+  const st = fakeStore(live);
+  return { card: st.card, fetch: async (name, dir, n) => { const got = await st.fetch(name, dir, n); await during(name); return got; } };
+}
+
+test("official: a folder marked for another skill is never written", async () => {
+  const home = tmp(), folder = path.join(home, "a", "skills", "design");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, O.MARKER), JSON.stringify({ skill: "@someone/design", version: "v9", number: 9 }));
+  const r = await O.installOfficial(targets(home).slice(0, 1), { st: fakeStore({ n: 1 }), names: ["@spacesheep/design"], stageDir: path.join(home, "stage") });
+  assert.deepStrictEqual(r.map((x) => [x.action, x.error]), [["skipped", "@someone/design is installed there"]]);
+  assert.deepStrictEqual(fs.readdirSync(folder), [O.MARKER]);
+  assert.strictEqual(O.uninstallOfficial(targets(home)).length, 0, "nor taken out");
+});
+
+test("official: what changed during the fetch is checked again at the swap", async () => {
+  const names = ["@spacesheep/design"];
+  // A folder of the person's own made while it fetched: left as it is.
+  let home = tmp();
+  const mine = path.join(home, "a", "skills", "design");
+  let r = await O.installOfficial(targets(home).slice(0, 1), { names, stageDir: path.join(home, "stage"), st: racing({ n: 1 }, () => { fs.mkdirSync(mine, { recursive: true }); fs.writeFileSync(path.join(mine, "SKILL.md"), "mine"); }) });
+  assert.deepStrictEqual(r.map((x) => [x.action, x.error]), [["skipped", "a different skill is already there"]]);
+  assert.strictEqual(fs.readFileSync(path.join(mine, "SKILL.md"), "utf8"), "mine");
+  // A refresh whose folder was taken out (uninstall) while it fetched: not put back.
+  home = tmp();
+  await O.installOfficial(targets(home).slice(0, 1), { names, stageDir: path.join(home, "stage"), st: fakeStore({ n: 1 }) });
+  const ours = path.join(home, "a", "skills", "design");
+  r = await O.installOfficial(targets(home).slice(0, 1), { names, only: true, stageDir: path.join(home, "stage"), st: racing({ n: 2 }, () => fs.rmSync(ours, { recursive: true })) });
+  assert.deepStrictEqual(r.map((x) => [x.action, x.error]), [["skipped", "it was taken out meanwhile"]]);
+  assert.ok(!fs.existsSync(ours));
+  assert.deepStrictEqual(fs.readdirSync(path.join(home, "a", "skills")), [], "no tmp or old copy left behind");
+});
+
+test("official: one install, refresh or uninstall at a time; a lock whose process is gone is taken over", async () => {
+  const dir = tmp("ss-cfg-");
+  let inside = 0;
+  const first = O.withLock(dir, async () => { inside++; await new Promise((r) => setTimeout(r, 300)); return "a"; });
+  const busy = await O.withLock(dir, async () => "b", { wait: 0 });
+  assert.strictEqual(busy.busy, true, "a refresh finds it held and leaves it");
+  const waited = O.withLock(dir, async () => { assert.strictEqual(inside, 1); return "c"; }, { wait: 5000 });
+  assert.deepStrictEqual([await first, await waited], [{ value: "a" }, { value: "c" }]);
+  assert.ok(!fs.existsSync(O.lockPath(dir)));
+  fs.writeFileSync(O.lockPath(dir), JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
+  assert.deepStrictEqual(await O.withLock(dir, async () => "d", { wait: 0 }), { value: "d" });
+});
+
+test("official: the daily claim is won once per stamp, and a spawn that fails doesn't reach the harness", async () => {
+  const dir = tmp("ss-cfg-"), { EventEmitter } = require("events"), kids = [];
+  const run = () => { const k = new EventEmitter(); k.unref = () => {}; kids.push(k); return k; };
+  O.markChecked(dir, 1000);
+  const later = 1000 + O.REFRESH_EVERY_MS;
+  assert.strictEqual(O.startRefresh({ configDir: dir, script: "/x", env: {}, now: later, run }), true);
+  // A second harness that read the old stamp before the first moved it on.
+  O.markChecked(dir, 1000);
+  assert.strictEqual(O.startRefresh({ configDir: dir, script: "/x", env: {}, now: later, run }), false);
+  assert.strictEqual(kids.length, 1);
+  assert.doesNotThrow(() => kids[0].emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })));
+});
+
+test("official: --dry-run reads the server's table without caching it", async () => {
+  const dir = tmp("ss-cfg-"), seen = [];
+  const fetchImpl = async (url) => {
+    seen.push(String(url));
+    if (String(url).endsWith("/v1/doors.json")) return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(TABLE) };
+    return { ok: true, status: 200, text: async () => JSON.stringify({ served: { number: 3, label: "v1.0.3" } }) };
+  };
+  const st = O.store({ origin: "http://x", configDir: dir, key: "ss_test", version: "0", fetchImpl, cache: false });
+  assert.deepStrictEqual(await st.card("@spacesheep/design"), { number: 3, label: "v1.0.3", hash: null });
+  assert.ok(seen[0].endsWith("/v1/doors.json"));
+  assert.deepStrictEqual(fs.readdirSync(dir), [], "nothing written to the config folder");
+});
