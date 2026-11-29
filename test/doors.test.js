@@ -279,6 +279,15 @@ test("images generate: --aspect is --aspect-ratio, and -o downloads the file the
   assert.equal(await doors.run(found, argv.slice(found.used), ctx), 1);
   assert.equal(asked.length, 1);
   assert.match(errs.join(""), /not https/);
+  // -o with --json is refused before anything is sent; an empty or broken answer is a failure, not a quiet 0.
+  asked.length = 0;
+  assert.equal(await doors.run(found, [...argv.slice(found.used), "--json"], ctx), 2);
+  assert.equal(asked.length, 0);
+  for (const body of ["", "not json"]) {
+    const broken = { ...ctx, fetchImpl: async () => new Response(body) };
+    assert.equal(await doors.run(found, argv.slice(found.used), broken), 1);
+  }
+  assert.deepEqual(written, [["/x/hero.jpg", "JPEGDATA"]]);
   assert.match(doors.helpFor(found), /-o, --out <file>\s+download the file it links to[\s\S]*--aspect\s+the same as --aspect-ratio/);
 });
 
