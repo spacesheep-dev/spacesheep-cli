@@ -255,6 +255,33 @@ test("bytes in an answer go to -o, never the terminal", () => {
   assert.equal(shown.png, "7 bytes → /x/shot.png");
 });
 
+test("images generate: --aspect is --aspect-ratio, and -o downloads the file the answer links to, with no key", async () => {
+  const r = await request("images generate --prompt sheep --aspect 4:3");
+  assert.equal(r.url, `${ORIGIN}/v1/me/images:generate`);
+  assert.deepEqual(JSON.parse(r.body), { prompt: "sheep", aspect_ratio: "4:3" });
+  const asked = [], said = [], errs = [], written = [];
+  const answer = { image: { staged_sha: "0123456789ab", path: "images/a.jpg", download_url: "https://mcp.example/image/tok" } };
+  const fetchImpl = async (url, init = {}) => {
+    asked.push([url, init.headers && init.headers.Authorization]);
+    return url.endsWith("/image/tok") ? new Response(Buffer.from("JPEGDATA")) : new Response(JSON.stringify(answer));
+  };
+  const argv = ["images", "generate", "--prompt", "sheep", "-o", "/x/hero.jpg"];
+  const found = doors.match(TABLE, argv);
+  assert.ok(doors.canRun(TABLE, argv));
+  const ctx = { origin: ORIGIN, key: () => "ss_test", version: "0", fetchImpl, out: (s) => said.push(s), err: (s) => errs.push(s), writeFile: (f, b) => written.push([f, b.toString()]) };
+  assert.equal(await doors.run(found, argv.slice(found.used), ctx), 0);
+  assert.deepEqual(written, [["/x/hero.jpg", "JPEGDATA"]]);
+  assert.deepEqual(asked[1], ["https://mcp.example/image/tok", undefined]);
+  assert.match(said.join("\n"), /staged_sha: 0123456789ab[\s\S]*download_url: 8 bytes → \/x\/hero\.jpg/);
+  // A link that isn't https is never fetched.
+  answer.image.download_url = "http://evil.example/x";
+  asked.length = 0;
+  assert.equal(await doors.run(found, argv.slice(found.used), ctx), 1);
+  assert.equal(asked.length, 1);
+  assert.match(errs.join(""), /not https/);
+  assert.match(doors.helpFor(found), /-o, --out <file>\s+download the file it links to[\s\S]*--aspect\s+the same as --aspect-ratio/);
+});
+
 test("the table: cached per origin, revalidated by ETag, a 404 remembered for a while", async () => {
   const dir = tmp();
   const calls = [];
