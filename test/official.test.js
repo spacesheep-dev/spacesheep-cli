@@ -174,6 +174,37 @@ test("official: one install, refresh or uninstall at a time; a lock whose proces
   assert.deepStrictEqual(await O.withLock(dir, async () => "d", { wait: 0 }), { value: "d" });
 });
 
+test("official: a lock seen before its record is written is held, not taken over; only the stale one is removed", async () => {
+  const dir = tmp("ss-cfg-"), file = O.lockPath(dir);
+  let ran = 0;
+  // A contender that opened the lock (wx) and paused before writing its record.
+  fs.writeFileSync(file, "", { flag: "wx" });
+  assert.deepStrictEqual(await O.withLock(dir, async () => ran++, { wait: 0 }), { busy: true, pid: null });
+  assert.strictEqual(ran, 0, "the critical section never ran");
+  assert.strictEqual(fs.readFileSync(file, "utf8"), "", "the paused writer's lock is still there");
+  // Past 15 minutes it's taken over, record or not.
+  const old = (Date.now() - 16 * 60 * 1000) / 1000;
+  fs.utimesSync(file, old, old);
+  assert.deepStrictEqual(await O.withLock(dir, async () => ran++, { wait: 0 }), { value: 0 });
+  assert.deepStrictEqual(fs.readdirSync(dir), [], "no lock, temp or stale copy left behind");
+  // Judged stale, then replaced by a contender's fresh lock before the takeover: the fresh one stays.
+  fs.writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
+  const stale = O.readLock(file);
+  fs.unlinkSync(file);
+  const fresh = JSON.stringify({ pid: process.pid, at: Date.now(), id: "x" }) + "\n";
+  fs.writeFileSync(file, fresh);
+  O.takeOver(file, stale);
+  assert.strictEqual(fs.readFileSync(file, "utf8"), fresh);
+  assert.deepStrictEqual(fs.readdirSync(dir), ["official-skills.lock"]);
+  // Held, the lock is the whole record and nothing else is left: its temp file is gone already.
+  fs.unlinkSync(file);
+  await O.withLock(dir, async () => {
+    assert.deepStrictEqual(fs.readdirSync(dir), ["official-skills.lock"]);
+    assert.strictEqual(JSON.parse(fs.readFileSync(file, "utf8")).pid, process.pid);
+  });
+  assert.deepStrictEqual(fs.readdirSync(dir), []);
+});
+
 test("official: the daily claim is won once per stamp, and a spawn that fails doesn't reach the harness", async () => {
   const dir = tmp("ss-cfg-"), { EventEmitter } = require("events"), kids = [];
   const run = () => { const k = new EventEmitter(); k.unref = () => {}; kids.push(k); return k; };
