@@ -283,7 +283,7 @@ test("images generate: --aspect is --aspect-ratio, and -o downloads the file the
   asked.length = 0;
   assert.equal(await doors.run(found, [...argv.slice(found.used), "--json"], ctx), 2);
   assert.equal(asked.length, 0);
-  for (const body of ["", "not json"]) {
+  for (const body of ["", "not json", "null", "{}"]) {
     const broken = { ...ctx, fetchImpl: async () => new Response(body) };
     assert.equal(await doors.run(found, argv.slice(found.used), broken), 1);
   }
