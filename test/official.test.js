@@ -161,47 +161,54 @@ test("official: what changed during the fetch is checked again at the swap", asy
   assert.deepStrictEqual(fs.readdirSync(path.join(home, "a", "skills")), [], "no tmp or old copy left behind");
 });
 
-test("official: one install, refresh or uninstall at a time; a lock whose process is gone is taken over", async () => {
+test("official: one install, refresh or uninstall at a time", async () => {
   const dir = tmp("ss-cfg-");
   let inside = 0;
   const first = O.withLock(dir, async () => { inside++; await new Promise((r) => setTimeout(r, 300)); return "a"; });
   const busy = await O.withLock(dir, async () => "b", { wait: 0 });
   assert.strictEqual(busy.busy, true, "a refresh finds it held and leaves it");
+  assert.strictEqual(busy.running, true);
+  assert.match(O.lockAdvice(busy), /another spacesheep \(pid \d+ since .*\) is changing/);
+  assert.strictEqual(O.abandonedLock(dir), null, "a lock whose owner runs isn't reported");
   const waited = O.withLock(dir, async () => { assert.strictEqual(inside, 1); return "c"; }, { wait: 5000 });
   assert.deepStrictEqual([await first, await waited], [{ value: "a" }, { value: "c" }]);
-  assert.ok(!fs.existsSync(O.lockPath(dir)));
-  fs.writeFileSync(O.lockPath(dir), JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
-  assert.deepStrictEqual(await O.withLock(dir, async () => "d", { wait: 0 }), { value: "d" });
-});
-
-test("official: a lock seen before its record is written is held, not taken over; only the stale one is removed", async () => {
-  const dir = tmp("ss-cfg-"), file = O.lockPath(dir);
-  let ran = 0;
-  // A contender that opened the lock (wx) and paused before writing its record.
-  fs.writeFileSync(file, "", { flag: "wx" });
-  assert.deepStrictEqual(await O.withLock(dir, async () => ran++, { wait: 0 }), { busy: true, pid: null });
-  assert.strictEqual(ran, 0, "the critical section never ran");
-  assert.strictEqual(fs.readFileSync(file, "utf8"), "", "the paused writer's lock is still there");
-  // Past 15 minutes it's taken over, record or not.
-  const old = (Date.now() - 16 * 60 * 1000) / 1000;
-  fs.utimesSync(file, old, old);
-  assert.deepStrictEqual(await O.withLock(dir, async () => ran++, { wait: 0 }), { value: 0 });
-  assert.deepStrictEqual(fs.readdirSync(dir), [], "no lock, temp or stale copy left behind");
-  // Judged stale, then replaced by a contender's fresh lock before the takeover: the fresh one stays.
-  fs.writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.now() }));
-  const stale = O.readLock(file);
-  fs.unlinkSync(file);
-  const fresh = JSON.stringify({ pid: process.pid, at: Date.now(), id: "x" }) + "\n";
-  fs.writeFileSync(file, fresh);
-  O.takeOver(file, stale);
-  assert.strictEqual(fs.readFileSync(file, "utf8"), fresh);
-  assert.deepStrictEqual(fs.readdirSync(dir), ["official-skills.lock"]);
-  // Held, the lock is the whole record and nothing else is left: its temp file is gone already.
-  fs.unlinkSync(file);
+  assert.deepStrictEqual(fs.readdirSync(dir), [], "no lock or temp file left behind");
+  // Held, the lock is the whole record and nothing else: its temp file is gone already.
   await O.withLock(dir, async () => {
     assert.deepStrictEqual(fs.readdirSync(dir), ["official-skills.lock"]);
-    assert.strictEqual(JSON.parse(fs.readFileSync(file, "utf8")).pid, process.pid);
+    assert.strictEqual(JSON.parse(fs.readFileSync(O.lockPath(dir), "utf8")).pid, process.pid);
   });
+});
+
+test("official: a lock is never taken over: not half-written, not old, not one whose owner is gone", async () => {
+  const dir = tmp("ss-cfg-"), file = O.lockPath(dir);
+  let ran = 0;
+  const fn = async () => ran++;
+  // A contender that opened the lock (wx) and paused before writing its record.
+  fs.writeFileSync(file, "", { flag: "wx" });
+  const unread = await O.withLock(dir, fn, { wait: 0 });
+  assert.deepStrictEqual([unread.busy, unread.pid, unread.running], [true, null, null]);
+  assert.strictEqual(fs.readFileSync(file, "utf8"), "", "the paused writer's lock is still there");
+  // A live holder whose lock is past any age: the clock 16 minutes on doesn't free it.
+  fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  const later = () => Date.now() + 16 * 60 * 1000;
+  assert.strictEqual((await O.withLock(dir, fn, { wait: 0, now: later })).running, true);
+  // An owner that's gone is reported at once, not waited on, and its lock stays.
+  fs.writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, at: Date.parse("2026-11-29T14:00:00Z") }));
+  const t = Date.now();
+  const gone = await O.withLock(dir, fn, { wait: 60000 });
+  assert.ok(Date.now() - t < 1000, "not waited on");
+  assert.deepStrictEqual([gone.busy, gone.running], [true, false]);
+  assert.strictEqual(ran, 0, "the critical section never ran");
+  assert.ok(fs.existsSync(file));
+  // What install, uninstall and status say: who, since when, and the file to delete.
+  const line = O.abandonedLock(dir);
+  assert.strictEqual(line, O.lockAdvice(gone));
+  assert.match(line, /pid 4206649 since 2026-11-29T14:00:00\.000Z, which isn't running any more/);
+  assert.ok(line.includes(`delete ${file}`));
+  // Deleted by the person, it's free again.
+  fs.unlinkSync(file);
+  assert.deepStrictEqual(await O.withLock(dir, fn, { wait: 0 }), { value: 0 });
   assert.deepStrictEqual(fs.readdirSync(dir), []);
 });
 
