@@ -189,6 +189,16 @@ test("official: a lock is never taken over: not half-written, not old, not one w
   const unread = await O.withLock(dir, fn, { wait: 0 });
   assert.deepStrictEqual([unread.busy, unread.pid, unread.running], [true, null, null]);
   assert.strictEqual(fs.readFileSync(file, "utf8"), "", "the paused writer's lock is still there");
+  // One this user can't read (mode 000) is held too, and named, rather than spun on as if gone.
+  if (process.getuid && process.getuid() !== 0) {
+    fs.chmodSync(file, 0o000);
+    const t0 = Date.now();
+    const denied = await O.withLock(dir, fn, { wait: 0 });
+    assert.ok(Date.now() - t0 < 1000, "answers at once");
+    assert.deepStrictEqual([denied.busy, denied.pid, denied.running], [true, null, null]);
+    assert.match(O.abandonedLock(dir), /lock can't be read/);
+    fs.chmodSync(file, 0o600);
+  }
   // A live holder whose lock is past any age: the clock 16 minutes on doesn't free it.
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }));
   const later = () => Date.now() + 16 * 60 * 1000;
