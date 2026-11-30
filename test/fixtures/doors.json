@@ -5186,6 +5186,185 @@
      "response": "GetFileResponse"
     }
    ]
+  },
+  {
+   "service": "CaptureService",
+   "methods": [
+    {
+     "method": "GenerateImage",
+     "service": "CaptureService",
+     "doc": "Draw an original picture from words, on your own or your group's Gemini key, staged to publish by its sha.",
+     "verb": "Generate",
+     "noun": "Image",
+     "http": "POST",
+     "path": "/v1/me/images:generate",
+     "where": "body",
+     "callers": [
+      "person",
+      "key",
+      "connector",
+      "box"
+     ],
+     "machine_tokens": [],
+     "mcp": {
+      "name": "generate_image",
+      "title": "Generate an image",
+      "annotations": {
+       "readOnlyHint": false,
+       "destructiveHint": false,
+       "idempotentHint": false,
+       "openWorldHint": true
+      },
+      "refused": [
+       "agent"
+      ],
+      "description_chars": 106,
+      "inputSchema": {
+       "type": "object",
+       "properties": {
+        "prompt": {
+         "type": "string",
+         "description": "What to draw: subject, composition, style and mood, in one rich sentence. The model doesn't see your page. (text; at most 2,000 characters)"
+        },
+        "aspect_ratio": {
+         "type": "string",
+         "description": "Its shape: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3 or 21:9; 16:9 when left out. (text)"
+        },
+        "path": {
+         "type": "string",
+         "description": "Its path inside the space, img/hero.jpg; images/<sha>.jpg when left out. (text; at most 512 characters)"
+        }
+       },
+       "additionalProperties": false,
+       "required": [
+        "prompt"
+       ]
+      },
+      "outputSchema": {
+       "type": "object",
+       "properties": {
+        "image": {
+         "type": "object",
+         "properties": {
+          "staged_sha": {
+           "type": "string"
+          },
+          "path": {
+           "type": "string"
+          },
+          "media_type": {
+           "type": "string"
+          },
+          "bytes": {
+           "type": "string",
+           "pattern": "^-?[0-9]+$"
+          },
+          "width": {
+           "type": "integer"
+          },
+          "height": {
+           "type": "integer"
+          },
+          "download_url": {
+           "type": "string"
+          },
+          "expires_at": {
+           "type": "string",
+           "format": "date-time"
+          }
+         }
+        }
+       }
+      }
+     },
+     "cli": {
+      "command": "spacesheep images generate",
+      "usage": "spacesheep images generate --prompt <text> [flags]",
+      "replaces": [],
+      "args": [],
+      "flags": [
+       {
+        "flag": "--prompt",
+        "input": "prompt",
+        "type": "text",
+        "required": true,
+        "doc": "What to draw: subject, composition, style and mood, in one rich sentence. The model doesn't see your page.",
+        "limits": [
+         "at most 2,000 characters"
+        ]
+       },
+       {
+        "flag": "--aspect-ratio",
+        "input": "aspect_ratio",
+        "type": "text",
+        "required": false,
+        "doc": "Its shape: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3 or 21:9; 16:9 when left out."
+       },
+       {
+        "flag": "--path",
+        "input": "path",
+        "type": "text",
+        "required": false,
+        "doc": "Its path inside the space, img/hero.jpg; images/<sha>.jpg when left out.",
+        "limits": [
+         "at most 512 characters"
+        ]
+       }
+      ]
+     },
+     "account": false,
+     "read_key": false,
+     "errors": [
+      "failed_precondition",
+      "forbidden",
+      "invalid",
+      "rate_limited",
+      "read_only_grant",
+      "unavailable"
+     ],
+     "replaces": [],
+     "renamed": [],
+     "answer_bytes": null,
+     "mask": null,
+     "inputs": [
+      {
+       "name": "prompt",
+       "type": "text",
+       "required": true,
+       "doc": "What to draw: subject, composition, style and mood, in one rich sentence. The model doesn't see your page.",
+       "limits": [
+        "at most 2,000 characters"
+       ],
+       "at": [
+        "prompt"
+       ]
+      },
+      {
+       "name": "aspect_ratio",
+       "type": "text",
+       "required": false,
+       "doc": "Its shape: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3 or 21:9; 16:9 when left out.",
+       "limits": [],
+       "at": [
+        "aspect_ratio"
+       ]
+      },
+      {
+       "name": "path",
+       "type": "text",
+       "required": false,
+       "doc": "Its path inside the space, img/hero.jpg; images/<sha>.jpg when left out.",
+       "limits": [
+        "at most 512 characters"
+       ],
+       "at": [
+        "path"
+       ]
+      }
+     ],
+     "response": "GenerateImageResponse"
+    }
+   ]
   }
  ],
  "forwards": {}
