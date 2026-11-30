@@ -18,12 +18,17 @@ if (process.argv[2] === "memory" && process.argv[3] === "sync") {
 // protocol — nothing else may print there.
 // `mcp headers` is Claude Code's headersHelper (lib/harnesses.js): it prints the
 // header that signs a connection in, and nothing else, on every connect.
+// Both start with each harness, so both bring the official skills up to date, once a
+// day, in a process of their own that the harness doesn't wait for (lib/official.js).
+const refreshSkills = () => require("../lib/official").startRefresh({ configDir: require("../lib/config").configDir(), script: __filename });
 if (process.argv[2] === "mcp" && process.argv[3] === "headers") {
   const k = require("../lib/config").resolveKey();
   process.stdout.write(JSON.stringify(k ? { Authorization: `Bearer ${k.key}` } : {}) + "\n");
+  if (k) refreshSkills();
   return;
 }
 if (process.argv[2] === "mcp" && (process.argv.length === 3 || process.argv[3] === "serve")) {
+  if (require("../lib/config").resolveKey()) refreshSkills();
   // No process.exit: stdout to a pipe is async, and exiting would drop the answers still in it.
   require("../lib/bridge").runBridge();
   return;
@@ -63,7 +68,8 @@ const HELP = `
                                            connect EVERY coding harness on this machine at once: signs the
                                            machine in (once), points Claude Code, Codex, Gemini CLI,
                                            Antigravity, Cursor, Windsurf, VS Code and opencode at
-                                           \`spacesheep mcp\`, and puts the /sheep skill where each reads skills.
+                                           \`spacesheep mcp\`, and puts the /sheep skill where each reads skills,
+                                           with the official skills (design, docs, sheets) beside it.
                                            Takes --code ssc_… or --key ss_… to sign in with no browser.
                                            --skip leaves some out: an agent (cursor) or one Claude home
                                            by its folder (.claude-work, or just work)
@@ -83,6 +89,7 @@ const HELP = `
     spacesheep delete <space> [--yes]      delete one of your spaces and every version of it (can't be undone);
                                            takes a uuid, a link or one of your slugs, and unpins this folder
     spacesheep skills lint [folder]        check a skill folder, or a repo holding one, for the format
+    spacesheep skills refresh              bring the official skills install put here to the store's version
                                            Spacesheep reads; no sign-in, and the folder never leaves
                                            this machine. --json for CI
     spacesheep tools [name]                every tool the server has, or one tool's arguments
@@ -221,7 +228,7 @@ function parse(argv) {
  *  `label` on the new call. */
 const spaceLine = (s) => `${(s.emoji || "·").padEnd(2)} ${(s.title || "(untitled)").slice(0, 40).padEnd(42)} ${(s.visibility || "").padEnd(10)} ${s.url || s.id}`;
 const versionLine = (v) => `${(v.sha || v.id || "").slice(0, 12).padEnd(13)} ${(v.created_at || "").slice(0, 16).padEnd(17)} ${v.version_name || v.name || v.label || ""}`;
-const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login"]);
+const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login", "--quiet"]);
 const camel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 /** --scope as the server names it: stream(s) → "stream", session(s)/ingest → "ingest", full/none → undefined. */
 function keyScope(v) {
@@ -524,6 +531,12 @@ const LOCAL = {
   "skills lint": (opts) => {
     if (opts.help) return out("  spacesheep skills lint [folder] [--json]");
     process.exitCode = require("../lib/skill-lint").run(opts._[2], { json: opts.json });
+  },
+  // The official skills `install` put here, brought to the store's version (what a harness
+  // start runs once a day). Local: it writes folders on this machine.
+  "skills refresh": async (opts) => {
+    if (opts.help) return out("  spacesheep skills refresh [--dry-run] [--json]   bring the official skills install put here to the store's version");
+    return require("../lib/install").refresh(opts, log, out);
   },
 };
 const HELD = new Set(["talk listen", "sessions export", "deploy", "read", "share", "delete"]);

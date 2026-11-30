@@ -54,6 +54,17 @@ Node.js is named, not half-installed (the bridge needs Node 20+).
   and named.
 - The tools come live from the server, so a new tool needs no reinstall. Re-run
   `install` to refresh the skill.
+- The **official skills** (`@spacesheep/design`, `@spacesheep/docs`,
+  `@spacesheep/sheets`) go beside `/sheep` in each harness, as the folders
+  `skills get <name> -o <dir>` writes (`~/.claude/skills/design`,
+  `~/.codex/skills/design`, …), at the store's current version. The harness's own
+  skill picker then finds them by their descriptions, with nothing to fetch first.
+  A folder is only replaced or removed when it holds install's
+  `.spacesheep-skill.json`, so a skill of your own by the same name is left alone.
+  A re-run replaces them when the store has a newer version, and once a day a
+  harness start does the same in the background (`spacesheep skills refresh`;
+  `SPACESHEEP_NO_SKILL_REFRESH=1` turns that off). `--skip design` leaves one out,
+  `--no-skill` all of them with `/sheep`.
 - A run from `npx` copies the CLI (no dependencies) into `~/.config/spacesheep/cli`
   for the harnesses to run, since npx clears its own cache, and running npx on
   every harness start would wait on npm and fail offline.
