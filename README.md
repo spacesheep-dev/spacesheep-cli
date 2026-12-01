@@ -445,6 +445,8 @@ npx -y spacesheep@latest skills lint --json      # for CI: exits 1 when the fold
 - **A repo holds one skill**, in a top-level folder named for it (`my-skill/SKILL.md`). The repo's own
   files (README, LICENSE, `.github/`) never enter a version.
 - **In a git repo** it checks what a commit would hold, so files git ignores are left out.
+- **`docs/` is read as the skill page's Docs tab reads it**: a page `docs/SUMMARY.md` links that isn't there,
+  and a page it leaves out, are warnings, never a refusal.
 - **Well-formed isn't accepted.** What `spacesheep.yaml` declares the skill may ask for (scopes, triggers,
   tools, outside hosts), and a review of what the skill holds, are checked by Spacesheep when it takes
   the release.
