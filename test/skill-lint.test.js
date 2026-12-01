@@ -111,6 +111,20 @@ test("the repo's CHANGELOG.md is held to Keep a Changelog 1.1, with its tags: wa
   ]);
 });
 
+test("docs/ is checked as the Docs tab reads it: SUMMARY.md's dead links and pages it leaves out are warnings", () => {
+  const root = write({
+    ...skill(),
+    "my-skill/docs/index.md": "# Start\n", "my-skill/docs/extra.md": "# Extra\n",
+    "my-skill/docs/SUMMARY.md": "# Summary\n\n- [Start](index.md)\n- [Gone](gone.md)\n",
+  });
+  const c = lint(root);
+  assert.strictEqual(c.ok, true, c.problems.join("; "));
+  assert.deepStrictEqual(c.warnings.filter((w) => w.startsWith("docs/")), [
+    "docs/SUMMARY.md links gone.md, which isn't in the folder: Docs skips it",
+    "docs/extra.md isn't in docs/SUMMARY.md, so Docs doesn't show it (it's still in Files)",
+  ]);
+});
+
 test("the three refusals are the import's words, and refuse", () => {
   const none = lint(write({ "README.md": "# Nothing\n", "docs/a.md": "a\n" }));
   assert.deepStrictEqual([none.ok, none.problems], [false, [SAID.none]]);
