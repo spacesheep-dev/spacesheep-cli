@@ -108,9 +108,6 @@ const HELP = `
     spacesheep talk reply <text> [--session ID] [--to MESSAGE_ID]
                                            answer in the page's Session tab; --to names the
                                            message it answers (the id on its listen line)
-    spacesheep talk progress <step> | --done [--session ID] [--to MESSAGE_ID]
-                                           what the session is doing now, for its Session tab;
-                                           --to names the message it took (the id on its listen line)
     spacesheep machine on [--folder DIR]... [--mode safe|auto] [--name NAME]
                                            let spacesheep.dev reach this machine's Claude Code sessions
                                            (Pro/Team): runs sessionpipe's install and control pairing
@@ -231,7 +228,7 @@ function parse(argv) {
  *  `label` on the new call. */
 const spaceLine = (s) => `${(s.emoji || "·").padEnd(2)} ${(s.title || "(untitled)").slice(0, 40).padEnd(42)} ${(s.visibility || "").padEnd(10)} ${s.url || s.id}`;
 const versionLine = (v) => `${(v.sha || v.id || "").slice(0, 12).padEnd(13)} ${(v.created_at || "").slice(0, 16).padEnd(17)} ${v.version_name || v.name || v.label || ""}`;
-const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login", "--quiet", "--done"]);
+const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login", "--quiet"]);
 const camel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 /** --scope as the server names it: stream(s) → "stream", session(s)/ingest → "ingest", full/none → undefined. */
 function keyScope(v) {

@@ -227,8 +227,8 @@ start itself:
 spacesheep talk on               # your account's switch, and this machine's opt-in
 spacesheep talk listen --once    # waits for the next message, prints it, exits (run it in the background)
 spacesheep talk reply --to 19 "done"   # answer message 19 in the Session tab
-spacesheep talk progress --to 19 "Editing the intro"   # what it's doing now, shown in the tab
-spacesheep talk progress --to 19 --done                # the run ended
+spacesheep talk-steps create --reply-to 19 --text "Editing the intro"   # what it's doing now, shown in the tab
+spacesheep talk-steps create --reply-to 19 --done                      # the run ended
 ```
 
 Each message the listener prints carries its `id`. Pass it with `--to`, so the answer
