@@ -227,6 +227,8 @@ start itself:
 spacesheep talk on               # your account's switch, and this machine's opt-in
 spacesheep talk listen --once    # waits for the next message, prints it, exits (run it in the background)
 spacesheep talk reply --to 19 "done"   # answer message 19 in the Session tab
+spacesheep talk-steps create --reply-to 19 --text "Editing the intro"   # what it's doing now, shown in the tab
+spacesheep talk-steps create --reply-to 19 --done                      # the run ended
 ```
 
 Each message the listener prints carries its `id`. Pass it with `--to`, so the answer
@@ -507,6 +509,10 @@ connected and they all keep working.
 
 `SPACESHEEP_KEY` in the environment wins over the stored login. That is how CI
 authenticates. Keys are created and revoked at <https://spacesheep.dev/settings>.
+
+`SPACESHEEP_AGENT_NAME` names the agent a deploy comes from, for a tool that runs
+agents for you (`Pointman · @editor`, `release bot`). The page shows it in place of
+the harness's name ("Claude Code"), which is still recorded.
 
 ## Updates
 
