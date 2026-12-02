@@ -108,8 +108,9 @@ const HELP = `
     spacesheep talk reply <text> [--session ID] [--to MESSAGE_ID]
                                            answer in the page's Session tab; --to names the
                                            message it answers (the id on its listen line)
-    spacesheep talk progress <step> | --done [--session ID]
-                                           what the session is doing now, for its Session tab
+    spacesheep talk progress <step> | --done [--session ID] [--to MESSAGE_ID]
+                                           what the session is doing now, for its Session tab;
+                                           --to names the message it took (the id on its listen line)
     spacesheep machine on [--folder DIR]... [--mode safe|auto] [--name NAME]
                                            let spacesheep.dev reach this machine's Claude Code sessions
                                            (Pro/Team): runs sessionpipe's install and control pairing
