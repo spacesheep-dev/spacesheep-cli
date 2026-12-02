@@ -22,9 +22,9 @@ it("stamps a Pointman run with its run id and the agent's handle", async () => {
 it("talk progress posts a step, or the turn's end, with the machine's key", async () => {
   const { progress } = require("../lib/talk");
   const sent = [];
-  const fetchImpl = async (url, init) => { sent.push({ url, init }); return { ok: true, json: async () => ({ ok: true, working: true }) }; };
+  const fetchImpl = async (url, init) => { sent.push({ url, init }); return { ok: true, json: async () => ({ ok: true, open: true }) }; };
   const cfg = { resolveKey: () => ({ key: "ss_test" }), appOrigin: () => "https://app.test" };
-  assert.deepEqual(await progress("abc", "Editing the intro", fetchImpl, cfg), { ok: true, working: true });
+  assert.deepEqual(await progress("abc", "Editing the intro", fetchImpl, cfg), { ok: true, open: true });
   await progress("abc", null, fetchImpl, cfg);
   assert.equal(sent[0].url, "https://app.test/api/talk/progress");
   assert.equal(sent[0].init.headers.Authorization, "Bearer ss_test");
