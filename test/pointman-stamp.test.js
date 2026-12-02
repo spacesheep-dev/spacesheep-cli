@@ -18,3 +18,18 @@ it("stamps a Pointman run with its run id and the agent's handle", async () => {
   const plain = await collectSession(os.tmpdir(), { CLAUDECODE: "1" });
   assert.equal(plain.extra.pointman_run, undefined);
 });
+
+it("talk progress posts a step, or the turn's end, with the machine's key", async () => {
+  const { progress } = require("../lib/talk");
+  const sent = [];
+  const fetchImpl = async (url, init) => { sent.push({ url, init }); return { ok: true, json: async () => ({ ok: true, working: true }) }; };
+  const cfg = { resolveKey: () => ({ key: "ss_test" }), appOrigin: () => "https://app.test" };
+  assert.deepEqual(await progress("abc", "Editing the intro", fetchImpl, cfg), { ok: true, working: true });
+  await progress("abc", null, fetchImpl, cfg);
+  assert.equal(sent[0].url, "https://app.test/api/talk/progress");
+  assert.equal(sent[0].init.headers.Authorization, "Bearer ss_test");
+  assert.deepEqual(JSON.parse(sent[0].init.body), { session: "abc", text: "Editing the intro" });
+  assert.deepEqual(JSON.parse(sent[1].init.body), { session: "abc", done: true });
+  const refused = async () => ({ ok: false, status: 403, json: async () => ({ error: "Talking to your sessions is part of Pro and Team." }) });
+  await assert.rejects(progress("abc", "x", refused, cfg), /Pro and Team/);
+});
