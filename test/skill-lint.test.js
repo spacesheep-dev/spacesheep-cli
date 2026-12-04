@@ -125,6 +125,13 @@ test("docs/ is checked as the Docs tab reads it: SUMMARY.md's dead links and pag
   ]);
 });
 
+test("spacesheep.yaml's makes: is one line of up to 140 characters", () => {
+  const ok = lint(write({ ...skill(), "my-skill/spacesheep.yaml": "makes: A hello, said back to you\n" }));
+  assert.strictEqual(ok.ok, true, ok.problems.join("; "));
+  const long = lint(write({ ...skill(), "my-skill/spacesheep.yaml": `makes: ${"x".repeat(141)}\n` }));
+  assert.deepStrictEqual([long.ok, long.problems], [false, ["spacesheep.yaml: makes is over 140 characters"]]);
+});
+
 test("the three refusals are the import's words, and refuse", () => {
   const none = lint(write({ "README.md": "# Nothing\n", "docs/a.md": "a\n" }));
   assert.deepStrictEqual([none.ok, none.problems], [false, [SAID.none]]);
