@@ -67,7 +67,7 @@ const HELP = `
     spacesheep install [--only codex,cursor] [--skip work] [--no-skill] [--dry-run]
                                            connect EVERY coding harness on this machine at once: signs the
                                            machine in (once), points Claude Code, Codex, Gemini CLI,
-                                           Antigravity, Cursor, Windsurf, VS Code and opencode at
+                                           Antigravity, Cursor, Windsurf, VS Code, opencode and OpenClaw at
                                            \`spacesheep mcp\`, and puts the /sheep skill where each reads skills,
                                            with the official skills (design, docs, sheets) beside it.
                                            Takes --code ssc_… or --key ss_… to sign in with no browser.
