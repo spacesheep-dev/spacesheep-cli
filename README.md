@@ -27,7 +27,7 @@ One command per machine, however many harnesses it runs. It signs the machine in
 (once, in the browser, or with `--code ssc_…` / `--key ss_…` and no browser), then
 points every harness it finds at `spacesheep mcp`, a local stdio server that uses
 that one key: **Claude Code** (every account), **Codex**, **Gemini CLI**,
-**Antigravity**, **Cursor**, **Windsurf**, **VS Code** and **opencode**. It also
+**Antigravity**, **Cursor**, **Windsurf**, **VS Code**, **opencode** and **OpenClaw**. It also
 puts the `/sheep` skill where each of them reads skills, fetched fresh from
 spacesheep.dev.
 
@@ -460,7 +460,7 @@ npx -y spacesheep@latest skills lint --json      # for CI: exits 1 when the fold
 | `spacesheep login` | Browser sign-in; stores a key in `~/.config/spacesheep/config.json` |
 | `spacesheep login --code ssc_…` | Sign in with the one-time code in the prompt at [spacesheep.dev/start](https://spacesheep.dev/start): no browser, because copying it while signed in was the approval. Works once, for 30 minutes; mints this machine its own key, named after its hostname (or `--name`) |
 | `spacesheep connect <ss_key> [name]` | Sign in with no browser. Mints this machine its own key, named after its hostname (or `name`), and stores that; the pasted key is never written to disk |
-| `spacesheep install` | Connect every coding harness on this machine (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Windsurf, VS Code, opencode) through this machine's one key, and install the `/sheep` skill. Options: `--code`, `--key`, `--only`, `--skip`, `--no-skill`, `--dry-run`, `--ssh host1,host2`, `--package <npm spec>` |
+| `spacesheep install` | Connect every coding harness on this machine (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Windsurf, VS Code, opencode, OpenClaw) through this machine's one key, and install the `/sheep` skill. Options: `--code`, `--key`, `--only`, `--skip`, `--no-skill`, `--dry-run`, `--ssh host1,host2`, `--package <npm spec>` |
 | `spacesheep mcp` | The spacesheep MCP server over stdio, on this machine's key — what `install` points every harness at |
 | `spacesheep mcp status \| uninstall` | Which harnesses go through it; take it out of them |
 | `spacesheep logout` | Forget the stored key |
