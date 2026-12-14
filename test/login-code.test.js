@@ -5,7 +5,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const http = require("node:http");
-const { redeemCode, agentClient, startAsk } = require("../lib/login");
+const { redeemCode, agentClient, startAsk, browserCommand } = require("../lib/login");
 const { redactSecrets } = require("../lib/redact");
 
 const CODE = "ssc_" + "0123456789abcdef".repeat(2);
@@ -77,4 +77,14 @@ test("a login start names the agent that ran it, and nothing else changes", () =
   assert.deepStrictEqual(startAsk({ scope: "stream", name: "box" }, { CODEX_THREAD_ID: "t" }), { scope: "stream", name: "box", client: "codex" });
   const ask = { scope: "stream", name: "box" };
   assert.strictEqual(startAsk(ask, {}), ask);
+});
+
+test("the browser is opened with a checked address and no shell", () => {
+  assert.deepStrictEqual(browserCommand("https://spacesheep.dev/cli?code=ABCD-2345", "darwin"), { cmd: "open", args: ["https://spacesheep.dev/cli?code=ABCD-2345"] });
+  const win = browserCommand("https://spacesheep.dev/cli?code=A&calc", "win32");
+  assert.strictEqual(win.cmd, "rundll32");
+  assert.strictEqual(win.args.length, 2);
+  assert.strictEqual(browserCommand("file:///etc/passwd", "linux"), null);
+  assert.strictEqual(browserCommand("javascript:alert(1)", "darwin"), null);
+  assert.strictEqual(browserCommand("not a url", "darwin"), null);
 });
