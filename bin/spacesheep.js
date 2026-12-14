@@ -44,6 +44,7 @@ const cfg = require("../lib/config");
 const { McpClient } = require("../lib/mcp");
 const os = require("os");
 const { deviceLogin, connectWithKey, redeemCode, agentClient } = require("../lib/login");
+const { githubLogin } = require("../lib/login-github");
 const { deploy } = require("../lib/deploy");
 const { updateNotice, selfUpdate } = require("../lib/update");
 const { refusalOf, EXIT_STOP_RETRYING } = require("../lib/refusals");
@@ -62,6 +63,10 @@ const HELP = `
     spacesheep login                       sign in through the browser (stores a key in ~/.config/spacesheep)
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
                                            (no browser: you approved it by copying it while signed in)
+    spacesheep login --github              sign in with no browser, as the GitHub account this machine's token
+                                           belongs to (the token never leaves this machine; a person claims
+                                           the spaces later with the link it prints). Falls back to the
+                                           browser sign-in when it can't.
     spacesheep connect <ss_key> [name]     sign in with no browser: mints this machine its own key, named
                                            after its hostname (or <name>); the pasted key is never stored
     spacesheep install [--only codex,cursor] [--skip work] [--no-skill] [--dry-run]
@@ -228,7 +233,7 @@ function parse(argv) {
  *  `label` on the new call. */
 const spaceLine = (s) => `${(s.emoji || "·").padEnd(2)} ${(s.title || "(untitled)").slice(0, 40).padEnd(42)} ${(s.visibility || "").padEnd(10)} ${s.url || s.id}`;
 const versionLine = (v) => `${(v.sha || v.id || "").slice(0, 12).padEnd(13)} ${(v.created_at || "").slice(0, 16).padEnd(17)} ${v.version_name || v.name || v.label || ""}`;
-const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login", "--quiet"]);
+const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login", "--quiet", "--github"]);
 const camel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 /** --scope as the server names it: stream(s) → "stream", session(s)/ingest → "ingest", full/none → undefined. */
 function keyScope(v) {
@@ -273,6 +278,34 @@ const commands = {
       log(`\n  ✓ Signed in${username ? ` as @${username}` : ""} on "${saved}". Key saved to ${cfg.configPath()}`);
       log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>\n`);
       return;
+    }
+    // `--github`: an agent with no browser proves a GitHub account instead (lib/login-github.js).
+    // Anything that stops it, except the network being down, ends in the browser sign-in
+    // below, so the one command always finishes signed in or with a link to open.
+    if (opts.github) {
+      if (opts.scope) throw new Error("--github signs in with a full key; --scope doesn't apply to it");
+      const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
+      try {
+        const got = await githubLogin(cfg.appOrigin(), name, log, agentClient(process.env));
+        cfg.writeConfig({
+          ...cfg.readConfig(), key: got.key, username: got.username, machine: got.name,
+          origin: process.env.SPACESHEEP_ORIGIN || undefined,
+          appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined,
+        });
+        await client().call("list_spaces").catch((e) => { if (e.code === "EAUTH" || e.code === "ENET") throw e; });
+        log(`\n  ✓ Signed in as the GitHub account @${got.github} on "${got.name}"${got.username ? ` (spacesheep @${got.username})` : ""}. Key saved to ${cfg.configPath()}`);
+        log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>`);
+        if (got.claimUrl) {
+          log(`\n  Spaces published from here belong to that GitHub account until a person claims them.`);
+          log(`  Give this link to the person you are working for. It works once, for 7 days:`);
+          log(`    ${got.claimUrl}\n`);
+        }
+        return;
+      } catch (e) {
+        if (e.code === "ENET") throw e;
+        log(`\n  GitHub sign-in didn't work: ${e.message}`);
+        log(`  Signing in through the browser instead.\n`);
+      }
     }
     // `--scope stream`: a key that can only push to your streams — the kind to leave on a lab box.
     const scope = opts.scope === "stream" || opts.scope === "streams" ? "stream" : undefined;
