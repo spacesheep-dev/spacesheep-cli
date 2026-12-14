@@ -5,7 +5,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const http = require("node:http");
-const { redeemCode, agentClient } = require("../lib/login");
+const { redeemCode, agentClient, startAsk } = require("../lib/login");
 const { redactSecrets } = require("../lib/redact");
 
 const CODE = "ssc_" + "0123456789abcdef".repeat(2);
@@ -69,4 +69,12 @@ test("agentClient names only agents that say so in their environment", () => {
 test("the code is redacted from what the session hooks send", () => {
   const said = redactSecrets(`run \`npx -y spacesheep@latest login --code ${CODE}\``);
   assert.ok(!said.includes(CODE));
+});
+
+test("a login start names the agent that ran it, and nothing else changes", () => {
+  assert.strictEqual(startAsk(undefined, { TERM_PROGRAM: "Apple_Terminal" }), undefined);
+  assert.deepStrictEqual(startAsk(undefined, { CLAUDECODE: "1" }), { client: "claude-code" });
+  assert.deepStrictEqual(startAsk({ scope: "stream", name: "box" }, { CODEX_THREAD_ID: "t" }), { scope: "stream", name: "box", client: "codex" });
+  const ask = { scope: "stream", name: "box" };
+  assert.strictEqual(startAsk(ask, {}), ask);
 });
