@@ -26,3 +26,22 @@ jobs:
           node-version: ${{ matrix.node }}
 
       - run: npm test
+
+  audit:
+    name: npm audit
+    runs-on: graphide
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      # The package has no dependencies and so no lockfile. This makes one for the run,
+      # so the day a dependency is added, a high or critical advisory in it fails the
+      # pull request.
+      - name: npm audit (fails on high or critical)
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm audit --audit-level=high
