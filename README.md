@@ -80,6 +80,16 @@ Node.js is named, not half-installed (the bridge needs Node 20+).
   `npx -y github:spacesheep-dev/spacesheep-cli#v1.33.0 install`, and pass the same
   spec to `--ssh` with `--package github:spacesheep-dev/spacesheep-cli#v1.33.0`.
 
+## Connect Spacesheep to Kiro
+
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=spacesheep&config=%7B%22url%22%3A%22https%3A%2F%2Fmcp.spacesheep.dev%2Fmcp%22%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
+
+Open the install link in the Kiro IDE, add the server, and sign in to Spacesheep
+when prompted. Kiro connects to `https://mcp.spacesheep.dev/mcp` over Streamable
+HTTP using OAuth.
+
+[Privacy policy](https://spacesheep.dev/privacy) · [Support](https://spacesheep.dev/support)
+
 ## Deploy automatically from GitHub Actions
 
 1. Create an API key at <https://spacesheep.dev/settings> and add it to the repo as
