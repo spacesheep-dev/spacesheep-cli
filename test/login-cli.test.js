@@ -15,6 +15,7 @@ const { spawn } = require("node:child_process");
 const ID_TOKEN = "eyJhbGciOiJFUzI1NiJ9." + "p".repeat(80) + "." + "s".repeat(86);
 const KEY = "ss_" + "a1".repeat(24);
 const OLD_KEY = "ss_" + "0f".repeat(24);
+const BAD_KEY = "ss_" + "9".repeat(48);
 
 // The stand-in library: what the real one does at its edges. It writes its own lines
 // on stderr, notes each call in a file, and proves or fails as FAKE_VERSINE says.
@@ -48,8 +49,14 @@ test.before(() => {
 });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-/** The app, the MCP and the browser sign-in's start, on one local port. */
-async function server(exchange = () => [200, { key: KEY, username: "ada", name: "devbox", key_prefix: "ss_a1a1", new_account: true }]) {
+const ISSUED = () => [200, { key: KEY, username: "ada", name: "devbox", key_prefix: "ss_a1a1", new_account: true }];
+const WORD = "ssg_" + "0123456789abcdef".repeat(2);
+
+/**
+ * The app, the MCP, GitHub's gist calls and the browser sign-in's start, on one local
+ * port. `mcp`: "ok" (KEY and OLD_KEY open it), "500", or "drop" (the socket closes).
+ */
+async function server({ exchange = ISSUED, issued = KEY, mcp = "ok" } = {}) {
   const hits = [];
   const srv = http.createServer((req, res) => {
     let b = "";
@@ -57,12 +64,21 @@ async function server(exchange = () => [200, { key: KEY, username: "ada", name: 
     req.on("end", () => {
       hits.push(req.url);
       const send = (status, body, headers = {}) => { res.writeHead(status, { "Content-Type": "application/json", ...headers }); res.end(body === undefined ? "" : JSON.stringify(body)); };
-      if (req.url === "/api/cli/versine/exchange") { const [s, body, type] = exchange(); if (type) { res.writeHead(s, { "Content-Type": type }); return res.end(body); } return send(s, body); }
+      if (req.url === "/api/cli/versine/exchange") { const [st, body, type] = exchange(); if (type) { res.writeHead(st, { "Content-Type": type }); return res.end(body); } return send(st, body); }
+      if (req.url === "/api/account/keys/connect") return send(200, { key: issued, username: "ada" });
+      if (req.url === "/api/cli/redeem") return send(200, { key: issued, username: "ada", name: "devbox" });
+      if (req.url === "/api/cli/github/start") return send(200, { word: WORD, file: "spacesheep-sign-in.txt" });
+      if (req.url === "/api/cli/github/finish") return send(200, { key: issued, username: "gh-1", name: "devbox", github: "octo", new_account: false });
+      if (req.url === "/gists") return send(201, { id: "a".repeat(32) });
+      if (req.url.startsWith("/gists/")) { res.writeHead(204); return res.end(); }
       if (req.url === "/mcp") {
-        if (req.headers.authorization !== `Bearer ${KEY}`) return send(401, { error: "invalid_token" }, { "WWW-Authenticate": 'Bearer resource_metadata="x"' });
+        if (mcp === "drop") return req.socket.destroy();
+        if (mcp === "500") return send(500, { error: "boom" });
+        if (![`Bearer ${KEY}`, `Bearer ${OLD_KEY}`].includes(req.headers.authorization)) return send(401, { error: "invalid_token" }, { "WWW-Authenticate": 'Bearer resource_metadata="x"' });
         const msg = JSON.parse(b || "{}");
         if (msg.id === undefined) return send(202);
         if (msg.method === "initialize") return send(200, { jsonrpc: "2.0", id: msg.id, result: {} });
+        if (msg.method === "tools/list") return send(200, { jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "list_spaces" }] } });
         return send(200, { jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "[]" }] } });
       }
       // The browser sign-in, refused at once: reaching it is what these tests look for.
@@ -74,18 +90,27 @@ async function server(exchange = () => [200, { key: KEY, username: "ada", name: 
   return { hits, origin: `http://127.0.0.1:${srv.address().port}`, close: () => srv.close() };
 }
 
-/** Runs `spacesheep <args>` from the copy, with its own config dir. */
-function run(args, origin, env = {}) {
+/**
+ * Runs `spacesheep <args>` from the copy, with its own config dir. `old`: a config
+ * already there (true: a working key). `originsIn: "config"` puts the origins in that
+ * config instead of the environment. GitHub's API is sent to the local server by a
+ * preload, since the CLI's GitHub address is a constant.
+ */
+function run(args, origin, env = {}, { old, originsIn = "env" } = {}) {
   const dir = fs.mkdtempSync(path.join(root, "cfg-"));
   const log = path.join(dir, "versine.log");
-  if (env.OLD_CONFIG) fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ key: OLD_KEY, username: "old" }));
+  const preload = path.join(dir, "github.js");
+  fs.writeFileSync(preload, `const f = globalThis.fetch; globalThis.fetch = (u, i) => f(String(u).replace("https://api.github.com", ${JSON.stringify(origin)}), i);`);
+  const start = old ? { key: OLD_KEY, username: "old", ...(old === true ? {} : old) } : {};
+  if (originsIn === "config") Object.assign(start, { origin, appOrigin: origin });
+  if (old || originsIn === "config") fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(start));
   const childEnv = {
-    PATH: process.env.PATH, HOME: dir, SPACESHEEP_CONFIG_DIR: dir, SPACESHEEP_ORIGIN: origin, SPACESHEEP_APP_ORIGIN: origin,
-    SPACESHEEP_NO_UPDATE_CHECK: "1", SPACESHEEP_KEY: "", FAKE_VERSINE_LOG: log, ...env,
+    PATH: process.env.PATH, HOME: dir, SPACESHEEP_CONFIG_DIR: dir, SPACESHEEP_NO_UPDATE_CHECK: "1", SPACESHEEP_KEY: "",
+    FAKE_VERSINE_LOG: log, NODE_OPTIONS: `--require ${preload}`, ...(originsIn === "env" ? { SPACESHEEP_ORIGIN: origin, SPACESHEEP_APP_ORIGIN: origin } : {}), ...env,
   };
-  delete childEnv.OLD_CONFIG;
+  for (const k of ["CI", "GITHUB_ACTIONS"]) if (!(k in env)) delete childEnv[k];
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(cli, "bin", "spacesheep.js"), ...args], { env: childEnv, cwd: dir });
+    const child = spawn(process.execPath, [path.join(cli, "bin", "spacesheep.js"), ...args], { env: childEnv, cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
@@ -100,7 +125,7 @@ function run(args, origin, env = {}) {
 const clean = (r) => {
   const all = r.stdout + r.stderr;
   assert.ok(!all.includes(ID_TOKEN) && !/eyJ[\w-]{4,}\./.test(all), "an ID token was printed");
-  assert.ok(!all.includes(KEY) && !all.includes(OLD_KEY), "a key was printed");
+  assert.ok(!all.includes(KEY) && !all.includes(OLD_KEY) && !all.includes(BAD_KEY), "a key was printed");
 };
 
 test("Versine signs in: the key is checked, then saved, and the account's creation said", async () => {
@@ -122,9 +147,9 @@ test("Versine signs in: the key is checked, then saved, and the account's creati
 });
 
 test("a key the MCP refuses is never saved: the old sign-in stays, and no browser opens", async () => {
-  const s = await server(() => [200, { key: "ss_" + "9".repeat(48), username: "ada", name: "devbox" }]);
+  const s = await server({ exchange: () => [200, { key: BAD_KEY, username: "ada", name: "devbox" }] });
   try {
-    const r = await run(["login"], s.origin, { OLD_CONFIG: "1" });
+    const r = await run(["login"], s.origin, {}, { old: true });
     assert.equal(r.status, 3);
     assert.equal(r.config.key, OLD_KEY);
     assert.match(r.stderr, /unchanged/);
@@ -134,9 +159,9 @@ test("a key the MCP refuses is never saved: the old sign-in stays, and no browse
 });
 
 test("an answer that isn't a key leaves the old sign-in, and no browser opens", async () => {
-  const s = await server(() => [200, { key: ID_TOKEN, username: "ada" }]);
+  const s = await server({ exchange: () => [200, { key: ID_TOKEN, username: "ada" }] });
   try {
-    const r = await run(["login"], s.origin, { OLD_CONFIG: "1", SPACESHEEP_DEBUG: "1" });
+    const r = await run(["login"], s.origin, { SPACESHEEP_DEBUG: "1" }, { old: true });
     assert.notEqual(r.status, 0);
     assert.equal(r.config.key, OLD_KEY);
     assert.ok(!s.hits.includes("/cli/start"));
@@ -147,10 +172,10 @@ test("an answer that isn't a key leaves the old sign-in, and no browser opens", 
 for (const [why, env, exchange, line] of [
   ["Versine can't prove who this is", { FAKE_VERSINE: "proof" }, undefined, /^\s*Signing in through the browser instead\./m],
   ["spacesheep hasn't switched it on", {}, () => [404, { error: "not found", code: "versine_off" }], null],
-  ["spacesheep refuses the token", {}, () => [403, { error: "That token is for another platform.", code: "wrong_audience" }], /Versine sign-in didn't work: That token is for another platform\. Signing in through the browser instead\./],
+  ["spacesheep refuses the token", {}, () => [403, { error: "That token is for another platform.", code: "versine_wrong_audience" }], /Versine sign-in didn't work: That token is for another platform\. Signing in through the browser instead\./],
 ]) {
   test(`${why}: the browser sign-in takes over`, async () => {
-    const s = await server(exchange);
+    const s = await server(exchange ? { exchange } : {});
     try {
       const r = await run(["login"], s.origin, { ...env, SPACESHEEP_DEBUG: "1" });
       assert.match(r.versine, /idToken/);
@@ -164,7 +189,7 @@ for (const [why, env, exchange, line] of [
 }
 
 test("something in between answers for spacesheep: exits nonzero, no browser", async () => {
-  const s = await server(() => [403, "<html>Blocked by policy</html>", "text/html"]);
+  const s = await server({ exchange: () => [403, "<html>Blocked by policy</html>", "text/html"] });
   try {
     const r = await run(["login"], s.origin);
     assert.equal(r.status, 1);
@@ -201,3 +226,127 @@ test("without the library, login goes to the browser with nothing said about Ver
     assert.ok(!/Versine/.test(r.stderr));
   } finally { fs.renameSync(`${mod}.off`, mod); s.close(); }
 });
+
+// Each way in that issues a key, checked before it is saved: the old sign-in stays
+// whenever the check isn't a plain yes.
+const CODE = "ssc_" + "0".repeat(32);
+const WAYS = [
+  ["Versine", ["login"], {}],
+  ["--github", ["login", "--github"], { GH_TOKEN: "gho_" + "t".repeat(36) }],
+  ["--code", ["login", "--code", CODE], {}],
+];
+for (const [way, args, env] of WAYS) {
+  test(`${way}: a key that works is saved with the origins it came from`, async () => {
+    const s = await server();
+    try {
+      const r = await run(args, s.origin, env, { originsIn: "config" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.config.key, KEY);
+      assert.equal(r.config.origin, s.origin, "the MCP origin from config was dropped");
+      assert.equal(r.config.appOrigin, s.origin, "the app origin from config was dropped");
+      clean(r);
+    } finally { s.close(); }
+  });
+
+  test(`${way}: a key the MCP refuses leaves the old sign-in and exits 3`, async () => {
+    const s = await server({ issued: BAD_KEY, exchange: () => [200, { key: BAD_KEY, username: "ada" }] });
+    try {
+      const r = await run(args, s.origin, env, { old: true });
+      assert.equal(r.status, 3, r.stderr);
+      assert.equal(r.config.key, OLD_KEY);
+      assert.ok(!s.hits.includes("/cli/start"));
+      clean(r);
+    } finally { s.close(); }
+  });
+
+  for (const mcp of ["500", "drop"]) {
+    test(`${way}: an MCP that ${mcp === "500" ? "fails" : "drops the connection"} leaves the old sign-in and exits 1`, async () => {
+      const s = await server({ mcp });
+      try {
+        const r = await run(args, s.origin, env, { old: true });
+        assert.equal(r.status, 1, r.stderr);
+        assert.equal(r.config.key, OLD_KEY);
+        assert.match(r.stderr, /nothing was saved/);
+        assert.ok(!s.hits.includes("/cli/start"));
+        clean(r);
+      } finally { s.close(); }
+    });
+  }
+
+  test(`${way}: SPACESHEEP_KEY doesn't answer for a key the MCP refuses`, async () => {
+    const s = await server({ issued: BAD_KEY, exchange: () => [200, { key: BAD_KEY }] });
+    try {
+      const r = await run(args, s.origin, { ...env, SPACESHEEP_KEY: OLD_KEY });
+      assert.equal(r.status, 3, r.stderr);
+      assert.equal(r.config, null);
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+for (const [why, exchange, code] of [
+  ["a 200 with no key", () => [200, {}], null],
+  ["a 200 with a code and no key", () => [200, { code: "versine_ok" }], null],
+  ["a server failure", () => [503, { error: "down", code: "internal" }], /failed while signing in/],
+  ["a refusal that isn't Versine's", () => [403, { error: "This account has too many keys.", code: "key_cap" }], /too many keys/],
+]) {
+  test(`${why}: login stops, without the browser`, async () => {
+    const s = await server({ exchange });
+    try {
+      const r = await run(["login"], s.origin, {}, { old: true });
+      assert.equal(r.status, 1, r.stderr);
+      assert.equal(r.config.key, OLD_KEY);
+      assert.ok(!s.hits.includes("/cli/start"));
+      if (code) assert.match(r.stderr, code);
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+test("a machine name with the issued key in it is never saved or printed", async () => {
+  const s = await server({ exchange: () => [200, { key: KEY, username: "ada", name: `box_${KEY}` }] });
+  try {
+    const r = await run(["login", "--name", "devbox"], s.origin);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.config.machine, "devbox");
+    clean(r);
+  } finally { s.close(); }
+});
+
+for (const [what, args] of [["install", ["install", "--no-skill"]], ["sessions install", ["sessions", "install"]], ["memory install", ["memory", "install"]]]) {
+  test(`${what} in CI with no key: exit 3, and no sign-in starts`, async () => {
+    const s = await server();
+    try {
+      const r = await run(args, s.origin, { CI: "1" });
+      assert.equal(r.status, 3, r.stderr);
+      assert.equal(r.versine, "");
+      assert.ok(!s.hits.includes("/cli/start") && !s.hits.includes("/api/cli/versine/exchange"));
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+test("install signs in through Versine and keeps the key it checked", async () => {
+  const s = await server();
+  try {
+    const r = await run(["install", "--no-skill"], s.origin, {}, { originsIn: "config" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.versine, /idToken/);
+    assert.equal(r.config.key, KEY);
+    assert.equal(r.config.appOrigin, s.origin);
+    assert.match(r.stderr, /from Versine/);
+    clean(r);
+  } finally { s.close(); }
+});
+
+for (const [flag, value] of [["--code", CODE], ["--key", "ss_" + "c".repeat(48)]]) {
+  test(`install ${flag}: a key the MCP refuses is never saved`, async () => {
+    const s = await server({ issued: BAD_KEY });
+    try {
+      const r = await run(["install", "--no-skill", flag, value], s.origin, {}, { old: true });
+      assert.notEqual(r.status, 0, r.stderr);
+      assert.equal(r.config.key, OLD_KEY);
+      clean(r);
+    } finally { s.close(); }
+  });
+}

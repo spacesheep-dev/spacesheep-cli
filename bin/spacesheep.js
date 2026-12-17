@@ -310,9 +310,9 @@ const commands = {
     // `--scope stream`: a key that can only push to your streams — the kind to leave on a lab box.
     const scope = opts.scope === "stream" || opts.scope === "streams" ? "stream" : undefined;
     if (opts.scope && !scope) throw new Error(`--scope takes "stream" (a streams-only key); without it the key is a full one`);
-    // Plain `login` (and --github that didn't work): Versine first, for a person at a
-    // terminal as much as an agent, then the browser (lib/login-versine.js).
-    // SPACESHEEP_NO_VERSINE=1 goes straight to the browser.
+    // Plain `login`: Versine first, for a person at a terminal as much as an agent, then
+    // the browser (lib/login-versine.js). SPACESHEEP_NO_VERSINE=1 goes straight to the
+    // browser, and so does --github that didn't work: it asked for GitHub, not Versine.
     if (!scope) {
       const env = opts.github ? { ...process.env, SPACESHEEP_NO_VERSINE: "1" } : process.env;
       const got = await signIn(log, { name: opts.name, env });
@@ -326,7 +326,7 @@ const commands = {
       return;
     }
     const { key, username } = await deviceLogin(cfg.origin(), log, { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) });
-    cfg.writeConfig({ ...cfg.readConfig(), key, username, origin: process.env.SPACESHEEP_ORIGIN || undefined });
+    cfg.writeConfig({ ...cfg.readConfig(), key, username, ...cfg.savedOrigins() });
     log(`\n  ✓ Signed in${username ? ` as @${username}` : ""}. Key saved to ${cfg.configPath()}\n`);
   },
   async connect(opts) {

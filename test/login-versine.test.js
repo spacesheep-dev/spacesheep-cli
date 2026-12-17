@@ -95,14 +95,14 @@ test("spacesheep hasn't switched it on: EOFF", async () => {
 });
 
 test("a refusal is spacesheep's own words, with any secret it echoes cut out", async () => {
-  const w = world({ exchange: () => reply(403, { error: `That token (${ID_TOKEN}) is for another platform.`, code: "wrong_audience" }) });
+  const w = world({ exchange: () => reply(403, { error: `That token (${ID_TOKEN}) is for another platform.`, code: "versine_wrong_audience" }) });
   let caught;
   await assert.rejects(w.run(), (e) => { caught = e; return e.code === "EREFUSED" && /another platform/.test(e.message); });
   noSecrets(w, caught);
 });
 
 test("a token already used: EREFUSED", async () => {
-  const w = world({ exchange: () => reply(410, { error: "That sign-in was already used. Run the same command again.", code: "token_used" }) });
+  const w = world({ exchange: () => reply(410, { error: "That sign-in was already used. Run the same command again.", code: "versine_token_used" }) });
   await assert.rejects(w.run(), (e) => e.code === "EREFUSED" && /already used/.test(e.message));
 });
 
@@ -218,4 +218,46 @@ test("the browser sign-in's debug lines never carry the key", async () => {
     if (before === undefined) delete process.env.SPACESHEEP_DEBUG; else process.env.SPACESHEEP_DEBUG = before;
     srv.close();
   }
+});
+
+test("which answers fall back to the browser and which stop", async () => {
+  for (const [exchange, code] of [
+    [() => reply(200, {}), "EBADREPLY"],
+    [() => reply(200, { code: "versine_ok" }), "EBADREPLY"],
+    [() => reply(503, { error: "down", code: "internal" }), "ESERVER"],
+    [() => reply(400, { error: "oops", code: "internal" }), "ESERVER"],
+    [() => reply(502, "<html>bad gateway</html>", "text/html"), "ESERVER"],
+    [() => reply(403, { error: "too many keys", code: "key_cap" }), "ESTOP"],
+    [() => reply(401, { error: "expired", code: "versine_expired" }), "EREFUSED"],
+  ]) {
+    await assert.rejects(world({ exchange }).run(), (e) => e.code === code);
+  }
+  for (const c of ["EBADREPLY", "ESERVER", "ESTOP", "ENET"]) assert.ok(!FALLBACK.has(c));
+  for (const c of ["ENOVERSINE", "EOFF", "EPROOF", "EREFUSED", "EINSECURE"]) assert.ok(FALLBACK.has(c));
+});
+
+test("keepKey saves only on a plain yes (or a tool's own refusal)", async () => {
+  let saved = 0;
+  const save = () => saved++;
+  for (const [err, code] of [
+    [new TypeError("fetch failed"), "ENET"],
+    [new Error("server answered 403: forbidden"), "EVERIFY"],
+    [new Error("server answered 500: boom"), "EVERIFY"],
+    [new SyntaxError("Unexpected token < in JSON"), "EVERIFY"],
+    [new Error("Method not found"), "EVERIFY"],
+  ]) {
+    await assert.rejects(keepKey(KEY, {}, { check: async () => { throw err; }, save }), (e) => e.code === code && /nothing was saved/.test(e.message));
+  }
+  const echo = new Error(`server answered 500: ${KEY}`);
+  await assert.rejects(keepKey(KEY, {}, { check: async () => { throw echo; }, save }), (e) => !e.message.includes(KEY));
+  assert.equal(saved, 0);
+});
+
+test("labels holding the issued key or token, with or without a boundary, are dropped", async () => {
+  const w = world({ exchange: () => reply(200, { key: KEY, username: `a${KEY}`, name: `box_${KEY}` }) });
+  const got = await w.run();
+  assert.equal(got.username, null);
+  assert.equal(got.name, "devbox");
+  const own = await (versineLogin(ORIGIN, `box ${ID_TOKEN}`, () => {}, undefined, { versine: { idToken: async () => ({ idToken: ID_TOKEN }) }, fetch: async () => reply(200, { key: KEY }), env: {} }));
+  assert.ok(!own.name.includes(ID_TOKEN));
 });
