@@ -236,6 +236,7 @@ test("which answers fall back to the browser and which stop", async () => {
     [() => reply(404, { error: "no such account", code: "not_found" }), "ESTOP"],
     [() => reply(404, "Not Found", "text/plain"), "EOFF"],
     [() => reply(404, { error: "off", code: "versine_off" }), "EOFF"],
+    [() => reply(404, { error: "no such platform", code: "versine_unknown_platform" }), "ESTOP"],
   ]) {
     await assert.rejects(world({ exchange }).run(), (e) => e.code === code);
   }
@@ -290,6 +291,22 @@ test("an approval without a key is not a sign-in", async () => {
     await new Promise((r) => srv.listen(0, "127.0.0.1", r));
     try {
       await assert.rejects(deviceLogin(`http://127.0.0.1:${srv.address().port}`, () => {}), /without a key/);
+    } finally { srv.close(); }
+  }
+});
+
+test("the browser approval's username is checked like Versine's: no key, no secret shape", async () => {
+  const http = require("node:http");
+  const { deviceLogin } = require("../lib/login");
+  for (const [username, want] of [["ada", "ada"], [`a${KEY}`, null], [`x_${"ss_" + "z".repeat(20)}`, null], [ID_TOKEN, null], ["a\nb", null]]) {
+    const srv = http.createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (req.url.startsWith("/cli/start")) return res.end(JSON.stringify({ user_code: "ABCD", device_code: "d", authorize_url: "about:blank", interval: 0, expires_in: 30 }));
+      res.end(JSON.stringify({ status: "authorized", key: KEY, username }));
+    });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    try {
+      assert.equal((await deviceLogin(`http://127.0.0.1:${srv.address().port}`, () => {})).username, want);
     } finally { srv.close(); }
   }
 });
