@@ -63,8 +63,7 @@ const HELP = `
   Usage
     spacesheep login                       sign in (stores a key in ~/.config/spacesheep). Tries Versine first,
                                            for everyone: it proves who you are from sign-ins already on this
-                                           machine (git, SSH, cloud CLIs), so no browser. Else the browser.
-                                           SPACESHEEP_NO_VERSINE=1 goes straight to the browser
+                                           machine (git, SSH, cloud CLIs), so no browser. Else the browser
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
                                            (no browser: you approved it by copying it while signed in)
     spacesheep login --github              sign in with no browser, as the GitHub account this machine's token
@@ -204,8 +203,6 @@ const HELP = `
     SPACESHEEP_ORIGIN        MCP server origin (default ${cfg.DEFAULT_ORIGIN}); its /v1/doors.json, when it
                              serves one, adds every call as \`spacesheep <noun> <verb>\` (listed below once fetched)
     SPACESHEEP_DOORS_FILE    read that table from a file instead (a server branch's shared/doors.json)
-    SPACESHEEP_NO_VERSINE=1  \`login\`, \`install\` and \`sessions install\` sign in through the browser,
-                             without trying Versine first
 
   In GitHub Actions:
     - uses: micmmakarov/spacesheep-cli@v1
@@ -316,11 +313,10 @@ const commands = {
     const scope = opts.scope === "stream" || opts.scope === "streams" ? "stream" : undefined;
     if (opts.scope && !scope) throw new Error(`--scope takes "stream" (a streams-only key); without it the key is a full one`);
     // Plain `login`: Versine first, for a person at a terminal as much as an agent, then
-    // the browser (lib/login-versine.js). SPACESHEEP_NO_VERSINE=1 goes straight to the
-    // browser, and so does --github that didn't work: it asked for GitHub, not Versine.
+    // the browser (lib/login-versine.js). --github that didn't work goes straight to the
+    // browser: it asked for GitHub, not Versine.
     if (!scope) {
-      const env = opts.github ? { ...process.env, SPACESHEEP_NO_VERSINE: "1" } : process.env;
-      const got = await signIn(log, { name: opts.name, env });
+      const got = await signIn(log, { name: opts.name, versine: !opts.github });
       if (got.via === "versine") {
         if (got.newAccount) log(`\n  Created your spacesheep account.`);
         log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""} on "${got.machine}". Key saved to ${cfg.configPath()}`);

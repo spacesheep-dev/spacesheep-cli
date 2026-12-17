@@ -223,7 +223,6 @@ test("something in between answers for spacesheep: exits nonzero, no browser", a
 });
 
 for (const [what, args, env] of [
-  ["SPACESHEEP_NO_VERSINE=1", ["login"], { SPACESHEEP_NO_VERSINE: "1" }],
   ["--github", ["login", "--github"], { GH_TOKEN: "gho_" + "t".repeat(36) }],
   ["--code", ["login", "--code", "ssc_" + "0".repeat(32)], {}],
   ["--scope stream", ["login", "--scope", "stream"], {}],
@@ -390,7 +389,7 @@ for (const [way, args, env] of [...WAYS, ["install", ["install", "--no-skill"], 
 test("the browser sign-in: a key the MCP refuses is never saved", async () => {
   const s = await server({ issued: BAD_KEY, device: true });
   try {
-    const r = await run(["login"], s.origin, { SPACESHEEP_NO_VERSINE: "1" }, { old: true });
+    const r = await run(["login"], s.origin, { FAKE_VERSINE: "proof" }, { old: true });
     assert.equal(r.status, 3, r.stderr);
     assert.equal(r.config.key, OLD_KEY);
     clean(r);
@@ -400,7 +399,7 @@ test("the browser sign-in: a key the MCP refuses is never saved", async () => {
 test("the browser sign-in: a key that works is checked once and saved", async () => {
   const s = await server({ device: true });
   try {
-    const r = await run(["login"], s.origin, { SPACESHEEP_NO_VERSINE: "1" }, { old: true, originsIn: "config" });
+    const r = await run(["login"], s.origin, { FAKE_VERSINE: "proof" }, { old: true, originsIn: "config" });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.config.key, KEY);
     assert.equal(r.config.origin, s.origin);
