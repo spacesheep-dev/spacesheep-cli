@@ -1,7 +1,10 @@
 // `spacesheep login` through Versine. What is pinned: the ID token goes to spacesheep's
 // exchange and nowhere else, neither it nor the key is ever printed or put in an
-// error, and every way it can fail carries a code the command turns into the browser
-// sign-in (or, for ENET, stops on).
+// error, a key is saved only on a plain yes from the tools, and every way it can fail
+// carries a code. Only Versine's own failures (FALLBACK: no library, not https, no
+// proof, switched off, a versine_* refusal) end in the browser sign-in; anything that
+// might have minted a key already (a 200 that isn't one, a server failure, another
+// refusal, the network) stops.
 const test = require("node:test");
 const assert = require("node:assert");
 const { versineLogin, keepKey, sanitize, DEFAULT_PLATFORM, FALLBACK } = require("../lib/login-versine");
@@ -192,7 +195,7 @@ test("keepKey: a key spacesheep refuses is never saved", async () => {
   const refused = async () => { throw Object.assign(new Error("rejected"), { code: "EAUTH" }); };
   await assert.rejects(keepKey(KEY, {}, { check: refused, save: () => saved++ }), (e) => e.code === "EAUTH" && /unchanged/.test(e.message));
   assert.equal(saved, 0);
-  await keepKey(KEY, {}, { check: async () => { throw Object.assign(new Error("no"), { code: "ETOOL" }); }, save: () => saved++ });
+  await keepKey(KEY, {}, { check: async () => 3, save: () => saved++ });
   assert.equal(saved, 1);
   await assert.rejects(keepKey(KEY, {}, { check: async () => {}, save: () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); } }), (e) => e.code === "ESAVE" && /SPACESHEEP_CONFIG_DIR/.test(e.message));
 });
@@ -229,6 +232,10 @@ test("which answers fall back to the browser and which stop", async () => {
     [() => reply(502, "<html>bad gateway</html>", "text/html"), "ESERVER"],
     [() => reply(403, { error: "too many keys", code: "key_cap" }), "ESTOP"],
     [() => reply(401, { error: "expired", code: "versine_expired" }), "EREFUSED"],
+    [() => reply(404, { error: "boom", code: "internal" }), "ESERVER"],
+    [() => reply(404, { error: "no such account", code: "not_found" }), "ESTOP"],
+    [() => reply(404, "Not Found", "text/plain"), "EOFF"],
+    [() => reply(404, { error: "off", code: "versine_off" }), "EOFF"],
   ]) {
     await assert.rejects(world({ exchange }).run(), (e) => e.code === code);
   }
@@ -236,7 +243,7 @@ test("which answers fall back to the browser and which stop", async () => {
   for (const c of ["ENOVERSINE", "EOFF", "EPROOF", "EREFUSED", "EINSECURE"]) assert.ok(FALLBACK.has(c));
 });
 
-test("keepKey saves only on a plain yes (or a tool's own refusal)", async () => {
+test("keepKey saves only on a plain yes", async () => {
   let saved = 0;
   const save = () => saved++;
   for (const [err, code] of [
@@ -245,6 +252,7 @@ test("keepKey saves only on a plain yes (or a tool's own refusal)", async () => 
     [new Error("server answered 500: boom"), "EVERIFY"],
     [new SyntaxError("Unexpected token < in JSON"), "EVERIFY"],
     [new Error("Method not found"), "EVERIFY"],
+    [Object.assign(new Error("a tool refused"), { code: "ETOOL" }), "EVERIFY"],
   ]) {
     await assert.rejects(keepKey(KEY, {}, { check: async () => { throw err; }, save }), (e) => e.code === code && /nothing was saved/.test(e.message));
   }
@@ -260,4 +268,28 @@ test("labels holding the issued key or token, with or without a boundary, are dr
   assert.equal(got.name, "devbox");
   const own = await (versineLogin(ORIGIN, `box ${ID_TOKEN}`, () => {}, undefined, { versine: { idToken: async () => ({ idToken: ID_TOKEN }) }, fetch: async () => reply(200, { key: KEY }), env: {} }));
   assert.ok(!own.name.includes(ID_TOKEN));
+});
+
+test("a machine name with a secret in it, with no boundary, is never returned", async () => {
+  const name = `box_${KEY}`;
+  const got = await versineLogin(ORIGIN, name, () => {}, undefined, { versine: { idToken: async () => ({ idToken: ID_TOKEN }) }, fetch: async () => reply(200, { key: KEY }), env: {} });
+  assert.ok(!got.name.includes(KEY) && !got.name.includes("ss_a1"));
+  assert.ok(!sanitize(`box_${KEY} and x${ID_TOKEN}`).includes("ss_k"));
+  assert.ok(!sanitize(`x${ID_TOKEN}`).includes("eyJ"));
+});
+
+test("an approval without a key is not a sign-in", async () => {
+  const http = require("node:http");
+  const { deviceLogin } = require("../lib/login");
+  for (const answer of [{ status: "authorized" }, { status: "authorized", key: "nope" }]) {
+    const srv = http.createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (req.url.startsWith("/cli/start")) return res.end(JSON.stringify({ user_code: "ABCD", device_code: "d", authorize_url: "about:blank", interval: 0, expires_in: 30 }));
+      res.end(JSON.stringify(answer));
+    });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    try {
+      await assert.rejects(deviceLogin(`http://127.0.0.1:${srv.address().port}`, () => {}), /without a key/);
+    } finally { srv.close(); }
+  }
 });

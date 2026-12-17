@@ -274,8 +274,9 @@ const commands = {
     if (opts.code !== undefined) {
       if (opts.scope) throw new Error("--code signs in with a full key; --scope doesn't apply to it");
       const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
-      const { key, username, name: saved } = await redeemCode(cfg.appOrigin(), opts.code, name, log, agentClient(process.env));
-      await keepKey(key, { username, machine: saved });
+      const origins = cfg.snapshot();
+      const { key, username, name: saved } = await redeemCode(origins.app, opts.code, name, log, agentClient(process.env));
+      await keepKey(key, { username, machine: saved }, { origins });
       log(`\n  ✓ Signed in${username ? ` as @${username}` : ""} on "${saved}". Key saved to ${cfg.configPath()}`);
       log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>\n`);
       return;
@@ -286,9 +287,10 @@ const commands = {
     if (opts.github) {
       if (opts.scope) throw new Error("--github signs in with a full key; --scope doesn't apply to it");
       const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
+      const origins = cfg.snapshot();
       let got = null;
       try {
-        got = await githubLogin(cfg.appOrigin(), name, log, agentClient(process.env));
+        got = await githubLogin(origins.app, name, log, agentClient(process.env));
       } catch (e) {
         if (e.code === "ENET") throw e;
         log(`\n  GitHub sign-in didn't work: ${e.message}`);
@@ -296,7 +298,7 @@ const commands = {
       }
       if (got) {
         // Checked before it is saved, so a bad key never replaces a good one.
-        await keepKey(got.key, { username: got.username, machine: got.name });
+        await keepKey(got.key, { username: got.username, machine: got.name }, { origins });
         log(`\n  ✓ Signed in as the GitHub account @${got.github} on "${got.name}"${got.username ? ` (spacesheep @${got.username})` : ""}. Key saved to ${cfg.configPath()}`);
         log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>`);
         if (got.claimUrl) {
@@ -325,8 +327,10 @@ const commands = {
       }
       return;
     }
-    const { key, username } = await deviceLogin(cfg.origin(), log, { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) });
-    cfg.writeConfig({ ...cfg.readConfig(), key, username, ...cfg.savedOrigins() });
+    // A streams-only key can't open the tools by design, so it isn't checked there.
+    const origins = cfg.snapshot();
+    const { key, username } = await deviceLogin(origins.mcp, log, { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) });
+    cfg.writeConfig({ ...cfg.readConfig(), key, username, origin: origins.origin, appOrigin: origins.appOrigin });
     log(`\n  ✓ Signed in${username ? ` as @${username}` : ""}. Key saved to ${cfg.configPath()}\n`);
   },
   async connect(opts) {

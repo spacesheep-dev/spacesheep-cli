@@ -54,9 +54,11 @@ const WORD = "ssg_" + "0123456789abcdef".repeat(2);
 
 /**
  * The app, the MCP, GitHub's gist calls and the browser sign-in's start, on one local
- * port. `mcp`: "ok" (KEY and OLD_KEY open it), "500", or "drop" (the socket closes).
+ * port. `mcp`: "ok" (KEY and OLD_KEY open it), "500", "drop" (the socket closes), or
+ * "empty" (tools/list gets a 200 that is no JSON-RPC answer). `device`: the browser
+ * sign-in is approved at once with `issued`, instead of refused.
  */
-async function server({ exchange = ISSUED, issued = KEY, mcp = "ok" } = {}) {
+async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = false } = {}) {
   const hits = [];
   const srv = http.createServer((req, res) => {
     let b = "";
@@ -76,13 +78,19 @@ async function server({ exchange = ISSUED, issued = KEY, mcp = "ok" } = {}) {
         if (mcp === "500") return send(500, { error: "boom" });
         if (![`Bearer ${KEY}`, `Bearer ${OLD_KEY}`].includes(req.headers.authorization)) return send(401, { error: "invalid_token" }, { "WWW-Authenticate": 'Bearer resource_metadata="x"' });
         const msg = JSON.parse(b || "{}");
+        hits.push(`mcp:${msg.method}`);
         if (msg.id === undefined) return send(202);
+        if (mcp === "empty" && msg.method !== "initialize") return send(200, { message: "unavailable" });
         if (msg.method === "initialize") return send(200, { jsonrpc: "2.0", id: msg.id, result: {} });
         if (msg.method === "tools/list") return send(200, { jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "list_spaces" }] } });
         return send(200, { jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "[]" }] } });
       }
       // The browser sign-in, refused at once: reaching it is what these tests look for.
-      if (req.url === "/cli/start") return send(500, { error: "no browser in tests" });
+      if (req.url === "/cli/start") {
+        if (!device) return send(500, { error: "no browser in tests" });
+        return send(200, { user_code: "ABCD-EFGH", device_code: "dev", authorize_url: "about:blank", interval: 0, expires_in: 30 });
+      }
+      if (req.url.startsWith("/cli/poll")) return send(200, { status: "authorized", key: issued, username: "ada" });
       send(404, { error: "not found", code: "not_found" });
     });
   });
@@ -350,3 +358,47 @@ for (const [flag, value] of [["--code", CODE], ["--key", "ss_" + "c".repeat(48)]
     } finally { s.close(); }
   });
 }
+
+for (const [way, args, env] of [...WAYS, ["install", ["install", "--no-skill"], {}], ["install --code", ["install", "--no-skill", "--code", CODE], {}]]) {
+  test(`${way}: a 200 from the MCP that isn't an answer leaves the old sign-in`, async () => {
+    const s = await server({ mcp: "empty" });
+    try {
+      const r = await run(args, s.origin, env, { old: way.startsWith("install") ? { key: undefined } : true });
+      assert.equal(r.status, 1, r.stderr);
+      assert.notEqual(r.config && r.config.key, KEY);
+      if (!way.startsWith("install")) assert.equal(r.config.key, OLD_KEY);
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+test("the browser sign-in: a key the MCP refuses is never saved", async () => {
+  const s = await server({ issued: BAD_KEY, device: true });
+  try {
+    const r = await run(["login"], s.origin, { SPACESHEEP_NO_VERSINE: "1" }, { old: true });
+    assert.equal(r.status, 3, r.stderr);
+    assert.equal(r.config.key, OLD_KEY);
+    clean(r);
+  } finally { s.close(); }
+});
+
+test("the browser sign-in: a key that works is checked once and saved", async () => {
+  const s = await server({ device: true });
+  try {
+    const r = await run(["login"], s.origin, { SPACESHEEP_NO_VERSINE: "1" }, { old: true, originsIn: "config" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.config.key, KEY);
+    assert.equal(r.config.origin, s.origin);
+    clean(r);
+  } finally { s.close(); }
+});
+
+test("install --code checks the new key once", async () => {
+  const s = await server();
+  try {
+    const r = await run(["install", "--no-skill", "--code", CODE], s.origin);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.config.key, KEY);
+    assert.equal(s.hits.filter((h) => h === "mcp:tools/list").length, 1);
+  } finally { s.close(); }
+});
