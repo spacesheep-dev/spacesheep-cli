@@ -45,6 +45,7 @@ const { McpClient } = require("../lib/mcp");
 const os = require("os");
 const { deviceLogin, connectWithKey, redeemCode, agentClient } = require("../lib/login");
 const { githubLogin } = require("../lib/login-github");
+const { versineLogin } = require("../lib/login-versine");
 const { deploy } = require("../lib/deploy");
 const { updateNotice, selfUpdate } = require("../lib/update");
 const { refusalOf, EXIT_STOP_RETRYING } = require("../lib/refusals");
@@ -60,7 +61,8 @@ const HELP = `
   spacesheep ${pkg.version} — publish web pages to spacesheep.dev from a terminal or CI
 
   Usage
-    spacesheep login                       sign in through the browser (stores a key in ~/.config/spacesheep)
+    spacesheep login                       sign in (stores a key in ~/.config/spacesheep): an agent with no
+                                           browser through Versine when it can, else the browser
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
                                            (no browser: you approved it by copying it while signed in)
     spacesheep login --github              sign in with no browser, as the GitHub account this machine's token
@@ -197,6 +199,7 @@ const HELP = `
     SPACESHEEP_ORIGIN        MCP server origin (default ${cfg.DEFAULT_ORIGIN}); its /v1/doors.json, when it
                              serves one, adds every call as \`spacesheep <noun> <verb>\` (listed below once fetched)
     SPACESHEEP_DOORS_FILE    read that table from a file instead (a server branch's shared/doors.json)
+    SPACESHEEP_NO_VERSINE=1  \`login\` goes straight to the browser, without trying Versine first
 
   In GitHub Actions:
     - uses: micmmakarov/spacesheep-cli@v1
@@ -305,6 +308,30 @@ const commands = {
         if (e.code === "ENET") throw e;
         log(`\n  GitHub sign-in didn't work: ${e.message}`);
         log(`  Signing in through the browser instead.\n`);
+      }
+    }
+    // Plain `login`: try Versine first (lib/login-versine.js), which proves who the
+    // person is from sign-ins already on this machine, so an agent needs no browser.
+    // Versine prints its own steps; when it can't, the browser sign-in below runs with
+    // one line saying so (none when Versine isn't installed or isn't switched on).
+    if (!opts.github && !opts.scope && process.env.SPACESHEEP_NO_VERSINE !== "1") {
+      const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
+      try {
+        const got = await versineLogin(cfg.appOrigin(), name, log, agentClient(process.env));
+        cfg.writeConfig({
+          ...cfg.readConfig(), key: got.key, username: got.username, machine: got.name,
+          origin: process.env.SPACESHEEP_ORIGIN || undefined,
+          appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined,
+        });
+        await client().call("list_spaces").catch((e) => { if (e.code === "EAUTH" || e.code === "ENET") throw e; });
+        if (got.newAccount) log(`\n  Created your spacesheep account.`);
+        log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""} on "${got.name}". Key saved to ${cfg.configPath()}`);
+        log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>\n`);
+        return;
+      } catch (e) {
+        if (e.code === "ENET") throw e;
+        if (e.code === "EREFUSED") log(`\n  Versine sign-in didn't work: ${e.message.replace(/\.$/, "")}. Signing in through the browser instead.\n`);
+        else if (e.code !== "EOFF" && e.code !== "ENOVERSINE") log(`\n  Signing in through the browser instead.\n`);
       }
     }
     // `--scope stream`: a key that can only push to your streams — the kind to leave on a lab box.
