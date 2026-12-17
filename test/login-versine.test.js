@@ -4,7 +4,7 @@
 // sign-in (or, for ENET, stops on).
 const test = require("node:test");
 const assert = require("node:assert");
-const { versineLogin, DEFAULT_PLATFORM } = require("../lib/login-versine");
+const { versineLogin, keepKey, sanitize, DEFAULT_PLATFORM, FALLBACK } = require("../lib/login-versine");
 
 const ORIGIN = "https://spacesheep.test";
 const ID_TOKEN = "eyJhbGciOiJFUzI1NiJ9." + "p".repeat(80) + "." + "s".repeat(86);
@@ -131,5 +131,91 @@ test("the token and the key never reach a logged line or an error", async () => 
     let caught;
     await assert.rejects(v.run(), (e) => { caught = e; return true; });
     noSecrets(v, caught);
+  }
+});
+
+test("an answer that isn't a key: EBADREPLY, which the command doesn't fall back from", async () => {
+  for (const key of ["not-a-key", ID_TOKEN, "ss_short", 42]) {
+    const w = world({ exchange: () => reply(200, { key, username: "ada", name: "devbox" }) });
+    let caught;
+    await assert.rejects(w.run(), (e) => { caught = e; return e.code === "EBADREPLY"; });
+    noSecrets(w, caught);
+    assert.ok(!FALLBACK.has(caught.code));
+  }
+});
+
+test("a username or name that isn't a short plain label is dropped, never kept", async () => {
+  const w = world({ exchange: () => reply(200, { key: KEY, username: ID_TOKEN, name: `box ${KEY}`, new_account: "yes" }) });
+  const got = await w.run();
+  assert.equal(got.username, null);
+  assert.equal(got.name, "devbox");
+  assert.equal(got.newAccount, false);
+});
+
+test("the token goes over https, or plain http on this machine only", async () => {
+  const asked = [];
+  const versine = { idToken: async (a) => { asked.push(a); return { idToken: ID_TOKEN }; } };
+  const ok = async () => reply(200, { key: KEY });
+  await assert.rejects(versineLogin("http://spacesheep.dev", "devbox", () => {}, undefined, { versine, fetch: ok, env: {} }), (e) => e.code === "EINSECURE");
+  assert.equal(asked.length, 0, "no token is made for an origin it can't go to");
+  for (const local of ["http://localhost:8787", "http://127.0.0.1:9", "https://spacesheep.dev"]) {
+    assert.equal((await versineLogin(local, "devbox", () => {}, undefined, { versine, fetch: ok, env: {} })).key, KEY);
+  }
+});
+
+test("the exchange never follows a redirect", async () => {
+  const w = world();
+  await w.run();
+  assert.equal(w.seen.sent[0].init.redirect, "error");
+});
+
+test("an exchange that never answers ends in ENET, not a wait", async () => {
+  const w = world();
+  const stall = (url, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+  await assert.rejects(w.run({ fetch: stall, timeoutMs: 50 }), (e) => e.code === "ENET" && /no answer/.test(e.message));
+});
+
+test("a library that is there but won't load: ENOVERSINE, with a detail for debug", async () => {
+  const w = world();
+  await assert.rejects(w.run({ versine: undefined, load: async () => { throw new SyntaxError(`bad export near ${ID_TOKEN}`); } }),
+    (e) => e.code === "ENOVERSINE" && /bad export/.test(e.detail) && !e.detail.includes(ID_TOKEN));
+});
+
+test("sanitize takes out any JWT or ss_ key, not only the ones it was told about", () => {
+  const s = sanitize(`token eyJhbGciOi.eyJzdWIiOiJ4In0.c2ln and key ss_${"a".repeat(48)} and ${"x".repeat(5)}`);
+  assert.ok(!/eyJ/.test(s) && !/ss_a{8}/.test(s));
+  assert.match(s, /x{5}/);
+});
+
+test("keepKey: a key spacesheep refuses is never saved", async () => {
+  let saved = 0;
+  const refused = async () => { throw Object.assign(new Error("rejected"), { code: "EAUTH" }); };
+  await assert.rejects(keepKey(KEY, {}, { check: refused, save: () => saved++ }), (e) => e.code === "EAUTH" && /unchanged/.test(e.message));
+  assert.equal(saved, 0);
+  await keepKey(KEY, {}, { check: async () => { throw Object.assign(new Error("no"), { code: "ETOOL" }); }, save: () => saved++ });
+  assert.equal(saved, 1);
+  await assert.rejects(keepKey(KEY, {}, { check: async () => {}, save: () => { throw Object.assign(new Error("EACCES"), { code: "EACCES" }); } }), (e) => e.code === "ESAVE" && /SPACESHEEP_CONFIG_DIR/.test(e.message));
+});
+
+test("the browser sign-in's debug lines never carry the key", async () => {
+  const http = require("node:http");
+  const { deviceLogin } = require("../lib/login");
+  const srv = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (req.url.startsWith("/cli/start")) return res.end(JSON.stringify({ user_code: "ABCD", device_code: "d", authorize_url: "about:blank", interval: 0, expires_in: 30 }));
+    res.end(JSON.stringify({ status: "authorized", key: KEY, username: "ada" }));
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const before = process.env.SPACESHEEP_DEBUG;
+  process.env.SPACESHEEP_DEBUG = "1";
+  const lines = [];
+  try {
+    const got = await deviceLogin(`http://127.0.0.1:${srv.address().port}`, (...a) => lines.push(a.join(" ")));
+    assert.equal(got.key, KEY);
+    assert.ok(lines.some((l) => /poll: authorized/.test(l)));
+    assert.ok(!lines.join("\n").includes(KEY));
+  } finally {
+    if (before === undefined) delete process.env.SPACESHEEP_DEBUG; else process.env.SPACESHEEP_DEBUG = before;
+    srv.close();
   }
 });

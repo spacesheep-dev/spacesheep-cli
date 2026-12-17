@@ -7,7 +7,7 @@ Spacesheep hosts single-file web pages (dashboards, reports, docs, small apps) a
 built in. This CLI deploys a folder or an HTML file there in one command.
 
 ```bash
-npx spacesheep login          # sign in once: an agent through Versine, else the browser
+npx spacesheep login          # sign in once: through Versine when it can, else the browser
 npx spacesheep deploy ./dist  # publish — prints the URL
 ```
 
@@ -467,7 +467,7 @@ npx -y spacesheep@latest skills lint --json      # for CI: exits 1 when the fold
 
 | Command | What it does |
 |---|---|
-| `spacesheep login` | Sign in; stores a key in `~/.config/spacesheep/config.json`. An agent with no browser signs in through [Versine](https://versine.com) when it can (it proves who you are from sign-ins already on the machine; those never leave it), else the browser sign-in runs. `SPACESHEEP_NO_VERSINE=1` goes straight to the browser |
+| `spacesheep login` | Sign in; stores a key in `~/.config/spacesheep/config.json`. It tries [Versine](https://versine.com) first, for a person at a terminal as much as an agent: Versine proves who you are from sign-ins already on the machine (git, SSH keys, cloud CLIs; those never leave it), so there is no browser. When it can't, the browser sign-in runs. On a shared machine, or to pick the account in the browser, set `SPACESHEEP_NO_VERSINE=1` to go straight to the browser. `install` and `sessions install` sign in the same way |
 | `spacesheep login --code ssc_…` | Sign in with the one-time code in the prompt at [spacesheep.dev/start](https://spacesheep.dev/start): no browser, because copying it while signed in was the approval. Works once, for 30 minutes; mints this machine its own key, named after its hostname (or `--name`) |
 | `spacesheep login --github` | Sign in with no browser, as the GitHub account this machine's token belongs to (`gh` signed in, or `GH_TOKEN`). The token never leaves the machine: a one-time word goes into a secret gist, spacesheep reads who owns it, and the gist is deleted. Spaces published this way belong to the GitHub account until a person opens the claim link it prints. Falls back to the browser sign-in when it can't (no token, a token without the `gist` scope, or spacesheep hasn't switched it on) |
 | `spacesheep connect <ss_key> [name]` | Sign in with no browser. Mints this machine its own key, named after its hostname (or `name`), and stores that; the pasted key is never written to disk |
@@ -537,9 +537,13 @@ newer version exists; `spacesheep update` installs it. Set
 The CLI is an ordinary [MCP](https://modelcontextprotocol.io) client of the same
 remote server that the Claude, ChatGPT and Gemini connectors use
 (`https://mcp.spacesheep.dev/mcp`). It has no server-side code of its own, and one
-optional dependency, `@versine/cli`, which `login` uses to sign an agent in with no
-browser. It is optional so that a failed install (an older Node, a copy of the CLI
-without `node_modules`) costs nothing: `login` goes to the browser as it always did.
+optional dependency, `@versine/cli` (pinned to an exact, reviewed version), which
+`login` uses to sign in with no browser. Installing it adds Versine's bundled code
+(about 3.4 MB) and one native keychain binding, `@napi-rs/keyring`, which arrives
+prebuilt for the platform: neither runs an install script. It is optional so that a
+failed install (Node older than 22.13, a copy of the CLI without `node_modules`, or
+`npm install --omit=optional`) costs nothing: `login` goes to the browser as it
+always did.
 `deploy` stages each file with a PUT, then calls the `deploy` tool with the staged
 hashes. Anything the tools can do, the CLI can do: the commands above
 wrap the everyday ones, and `spacesheep call` runs any other tool by name.

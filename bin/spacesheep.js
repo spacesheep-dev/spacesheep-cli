@@ -45,7 +45,7 @@ const { McpClient } = require("../lib/mcp");
 const os = require("os");
 const { deviceLogin, connectWithKey, redeemCode, agentClient } = require("../lib/login");
 const { githubLogin } = require("../lib/login-github");
-const { versineLogin } = require("../lib/login-versine");
+const { signIn, keepKey } = require("../lib/login-versine");
 const { deploy } = require("../lib/deploy");
 const { updateNotice, selfUpdate } = require("../lib/update");
 const { refusalOf, EXIT_STOP_RETRYING } = require("../lib/refusals");
@@ -61,8 +61,10 @@ const HELP = `
   spacesheep ${pkg.version} — publish web pages to spacesheep.dev from a terminal or CI
 
   Usage
-    spacesheep login                       sign in (stores a key in ~/.config/spacesheep): an agent with no
-                                           browser through Versine when it can, else the browser
+    spacesheep login                       sign in (stores a key in ~/.config/spacesheep). Tries Versine first,
+                                           for everyone: it proves who you are from sign-ins already on this
+                                           machine (git, SSH, cloud CLIs), so no browser. Else the browser.
+                                           SPACESHEEP_NO_VERSINE=1 goes straight to the browser
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
                                            (no browser: you approved it by copying it while signed in)
     spacesheep login --github              sign in with no browser, as the GitHub account this machine's token
@@ -199,7 +201,8 @@ const HELP = `
     SPACESHEEP_ORIGIN        MCP server origin (default ${cfg.DEFAULT_ORIGIN}); its /v1/doors.json, when it
                              serves one, adds every call as \`spacesheep <noun> <verb>\` (listed below once fetched)
     SPACESHEEP_DOORS_FILE    read that table from a file instead (a server branch's shared/doors.json)
-    SPACESHEEP_NO_VERSINE=1  \`login\` goes straight to the browser, without trying Versine first
+    SPACESHEEP_NO_VERSINE=1  \`login\`, \`install\` and \`sessions install\` sign in through the browser,
+                             without trying Versine first
 
   In GitHub Actions:
     - uses: micmmakarov/spacesheep-cli@v1
@@ -272,12 +275,7 @@ const commands = {
       if (opts.scope) throw new Error("--code signs in with a full key; --scope doesn't apply to it");
       const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
       const { key, username, name: saved } = await redeemCode(cfg.appOrigin(), opts.code, name, log, agentClient(process.env));
-      cfg.writeConfig({
-        ...cfg.readConfig(), key, username, machine: saved,
-        origin: process.env.SPACESHEEP_ORIGIN || undefined,
-        appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined,
-      });
-      await client().call("list_spaces").catch((e) => { if (e.code === "EAUTH" || e.code === "ENET") throw e; });
+      await keepKey(key, { username, machine: saved });
       log(`\n  ✓ Signed in${username ? ` as @${username}` : ""} on "${saved}". Key saved to ${cfg.configPath()}`);
       log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>\n`);
       return;
@@ -288,14 +286,17 @@ const commands = {
     if (opts.github) {
       if (opts.scope) throw new Error("--github signs in with a full key; --scope doesn't apply to it");
       const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
+      let got = null;
       try {
-        const got = await githubLogin(cfg.appOrigin(), name, log, agentClient(process.env));
-        cfg.writeConfig({
-          ...cfg.readConfig(), key: got.key, username: got.username, machine: got.name,
-          origin: process.env.SPACESHEEP_ORIGIN || undefined,
-          appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined,
-        });
-        await client().call("list_spaces").catch((e) => { if (e.code === "EAUTH" || e.code === "ENET") throw e; });
+        got = await githubLogin(cfg.appOrigin(), name, log, agentClient(process.env));
+      } catch (e) {
+        if (e.code === "ENET") throw e;
+        log(`\n  GitHub sign-in didn't work: ${e.message}`);
+        log(`  Signing in through the browser instead.\n`);
+      }
+      if (got) {
+        // Checked before it is saved, so a bad key never replaces a good one.
+        await keepKey(got.key, { username: got.username, machine: got.name });
         log(`\n  ✓ Signed in as the GitHub account @${got.github} on "${got.name}"${got.username ? ` (spacesheep @${got.username})` : ""}. Key saved to ${cfg.configPath()}`);
         log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>`);
         if (got.claimUrl) {
@@ -304,40 +305,27 @@ const commands = {
           log(`    ${got.claimUrl}\n`);
         }
         return;
-      } catch (e) {
-        if (e.code === "ENET") throw e;
-        log(`\n  GitHub sign-in didn't work: ${e.message}`);
-        log(`  Signing in through the browser instead.\n`);
-      }
-    }
-    // Plain `login`: try Versine first (lib/login-versine.js), which proves who the
-    // person is from sign-ins already on this machine, so an agent needs no browser.
-    // Versine prints its own steps; when it can't, the browser sign-in below runs with
-    // one line saying so (none when Versine isn't installed or isn't switched on).
-    if (!opts.github && !opts.scope && process.env.SPACESHEEP_NO_VERSINE !== "1") {
-      const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
-      try {
-        const got = await versineLogin(cfg.appOrigin(), name, log, agentClient(process.env));
-        cfg.writeConfig({
-          ...cfg.readConfig(), key: got.key, username: got.username, machine: got.name,
-          origin: process.env.SPACESHEEP_ORIGIN || undefined,
-          appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined,
-        });
-        await client().call("list_spaces").catch((e) => { if (e.code === "EAUTH" || e.code === "ENET") throw e; });
-        if (got.newAccount) log(`\n  Created your spacesheep account.`);
-        log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""} on "${got.name}". Key saved to ${cfg.configPath()}`);
-        log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>\n`);
-        return;
-      } catch (e) {
-        if (e.code === "ENET") throw e;
-        if (e.code === "EREFUSED") log(`\n  Versine sign-in didn't work: ${e.message.replace(/\.$/, "")}. Signing in through the browser instead.\n`);
-        else if (e.code !== "EOFF" && e.code !== "ENOVERSINE") log(`\n  Signing in through the browser instead.\n`);
       }
     }
     // `--scope stream`: a key that can only push to your streams — the kind to leave on a lab box.
     const scope = opts.scope === "stream" || opts.scope === "streams" ? "stream" : undefined;
     if (opts.scope && !scope) throw new Error(`--scope takes "stream" (a streams-only key); without it the key is a full one`);
-    const { key, username } = await deviceLogin(cfg.origin(), log, scope ? { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) } : undefined);
+    // Plain `login` (and --github that didn't work): Versine first, for a person at a
+    // terminal as much as an agent, then the browser (lib/login-versine.js).
+    // SPACESHEEP_NO_VERSINE=1 goes straight to the browser.
+    if (!scope) {
+      const env = opts.github ? { ...process.env, SPACESHEEP_NO_VERSINE: "1" } : process.env;
+      const got = await signIn(log, { name: opts.name, env });
+      if (got.via === "versine") {
+        if (got.newAccount) log(`\n  Created your spacesheep account.`);
+        log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""} on "${got.machine}". Key saved to ${cfg.configPath()}`);
+        log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>\n`);
+      } else {
+        log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""}. Key saved to ${cfg.configPath()}\n`);
+      }
+      return;
+    }
+    const { key, username } = await deviceLogin(cfg.origin(), log, { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) });
     cfg.writeConfig({ ...cfg.readConfig(), key, username, origin: process.env.SPACESHEEP_ORIGIN || undefined });
     log(`\n  ✓ Signed in${username ? ` as @${username}` : ""}. Key saved to ${cfg.configPath()}\n`);
   },
