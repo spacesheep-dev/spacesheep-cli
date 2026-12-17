@@ -537,14 +537,7 @@ newer version exists; `spacesheep update` installs it. Set
 
 The CLI is an ordinary [MCP](https://modelcontextprotocol.io) client of the same
 remote server that the Claude, ChatGPT and Gemini connectors use
-(`https://mcp.spacesheep.dev/mcp`). It has no server-side code of its own, and one
-optional dependency, `@versine/cli` (pinned to an exact, reviewed version), which
-`login` uses to sign in with no browser. Installing it adds about 3.4 MB of bundled
-code and one native keychain binding, `@napi-rs/keyring`, which arrives
-prebuilt for the platform: neither runs an install script. It is optional so that a
-failed install (Node older than 22.13, a copy of the CLI without `node_modules`, or
-`npm install --omit=optional`) costs nothing: `login` goes to the browser as it
-always did.
+(`https://mcp.spacesheep.dev/mcp`). It has no server-side code of its own:
 `deploy` stages each file with a PUT, then calls the `deploy` tool with the staged
 hashes. Anything the tools can do, the CLI can do: the commands above
 wrap the everyday ones, and `spacesheep call` runs any other tool by name.
