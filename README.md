@@ -7,7 +7,7 @@ Spacesheep hosts single-file web pages (dashboards, reports, docs, small apps) a
 built in. This CLI deploys a folder or an HTML file there in one command.
 
 ```bash
-npx spacesheep login          # sign in once: through Versine when it can, else the browser
+npx spacesheep login          # sign in once: with no browser when it can, else a link to approve
 npx spacesheep deploy ./dist  # publish — prints the URL
 ```
 
@@ -467,10 +467,10 @@ npx -y spacesheep@latest skills lint --json      # for CI: exits 1 when the fold
 
 | Command | What it does |
 |---|---|
-| `spacesheep login` | Sign in; stores a key in `~/.config/spacesheep/config.json`. It tries [Versine](https://versine.com) first, for a person at a terminal as much as an agent: Versine proves who you are from sign-ins already on the machine (git, SSH keys, cloud CLIs; those never leave it), so there is no browser. When it can't, the browser sign-in runs. `install` and `sessions install` sign in the same way |
+| `spacesheep login` | Sign in; stores a key in `~/.config/spacesheep/config.json`. Signs in with no browser when it can; otherwise prints a link to approve. `install` and `sessions install` sign in the same way |
 | `spacesheep login --code ssc_…` | Sign in with the one-time code in the prompt at [spacesheep.dev/start](https://spacesheep.dev/start): no browser, because copying it while signed in was the approval. Works once, for 30 minutes; mints this machine its own key, named after its hostname (or `--name`) |
 | `spacesheep login --github` | Sign in with no browser, as the GitHub account this machine's token belongs to (`gh` signed in, or `GH_TOKEN`). The token never leaves the machine: a one-time word goes into a secret gist, spacesheep reads who owns it, and the gist is deleted. Spaces published this way belong to the GitHub account until a person opens the claim link it prints. Falls back to the browser sign-in when it can't (no token, a token without the `gist` scope, or spacesheep hasn't switched it on) |
-| `spacesheep authenticate --code <CODE>` | What Versine's agent sign-in page on spacesheep.dev tells an agent to run. Approves the code through Versine, which proves who you are from sign-ins already on the machine, so the browser waiting on that page signs in. Then signs this computer in the same way as `login` if it has no working key. Needs the optional `@versine/cli`; `VERSINE_URL` points it at another Versine server |
+| `spacesheep authenticate --code <CODE>` | Approve the code shown on spacesheep.dev's agent sign-up page, then sign this computer in (as `login` does) if it has no working key |
 | `spacesheep connect <ss_key> [name]` | Sign in with no browser. Mints this machine its own key, named after its hostname (or `name`), and stores that; the pasted key is never written to disk |
 | `spacesheep install` | Connect every coding harness on this machine (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Windsurf, VS Code, opencode) through this machine's one key, and install the `/sheep` skill. Options: `--code`, `--key`, `--only`, `--skip`, `--no-skill`, `--dry-run`, `--ssh host1,host2`, `--package <npm spec>` |
 | `spacesheep mcp` | The spacesheep MCP server over stdio, on this machine's key — what `install` points every harness at |
@@ -539,8 +539,8 @@ The CLI is an ordinary [MCP](https://modelcontextprotocol.io) client of the same
 remote server that the Claude, ChatGPT and Gemini connectors use
 (`https://mcp.spacesheep.dev/mcp`). It has no server-side code of its own, and one
 optional dependency, `@versine/cli` (pinned to an exact, reviewed version), which
-`login` uses to sign in with no browser. Installing it adds Versine's bundled code
-(about 3.4 MB) and one native keychain binding, `@napi-rs/keyring`, which arrives
+`login` uses to sign in with no browser. Installing it adds about 3.4 MB of bundled
+code and one native keychain binding, `@napi-rs/keyring`, which arrives
 prebuilt for the platform: neither runs an install script. It is optional so that a
 failed install (Node older than 22.13, a copy of the CLI without `node_modules`, or
 `npm install --omit=optional`) costs nothing: `login` goes to the browser as it

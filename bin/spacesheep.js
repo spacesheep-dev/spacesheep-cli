@@ -61,18 +61,16 @@ const HELP = `
   spacesheep ${pkg.version} — publish web pages to spacesheep.dev from a terminal or CI
 
   Usage
-    spacesheep login                       sign in (stores a key in ~/.config/spacesheep). Tries Versine first,
-                                           for everyone: it proves who you are from sign-ins already on this
-                                           machine (git, SSH, cloud CLIs), so no browser. Else the browser
+    spacesheep login                       sign in (stores a key in ~/.config/spacesheep). Signs in with no
+                                           browser when it can; otherwise prints a link to approve
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
                                            (no browser: you approved it by copying it while signed in)
     spacesheep login --github              sign in with no browser, as the GitHub account this machine's token
                                            belongs to (the token never leaves this machine; a person claims
                                            the spaces later with the link it prints). Falls back to the
                                            browser sign-in when it can't.
-    spacesheep authenticate --code <CODE>  approve the code on Versine's agent sign-in page (what the page
-                                           tells an agent to run), so the browser there signs in; then signs
-                                           this computer in too if it has no working key
+    spacesheep authenticate --code <CODE>  approve the code shown on spacesheep.dev's agent sign-up page, then
+                                           sign this computer in if it has no working key
     spacesheep connect <ss_key> [name]     sign in with no browser: mints this machine its own key, named
                                            after its hostname (or <name>); the pasted key is never stored
     spacesheep install [--only codex,cursor] [--skip work] [--no-skill] [--dry-run]
@@ -336,12 +334,12 @@ const commands = {
   // tells the agent to run. It approves the code, so the person's browser waiting
   // there signs in; then it signs this computer in too, if it has no working key.
   async authenticate(opts) {
-    if (opts.code === undefined) { console.error("\n  ✗ usage: spacesheep authenticate --code <CODE> — the code is on Versine's sign-in page\n"); process.exit(2); }
+    if (opts.code === undefined) { console.error("\n  ✗ usage: spacesheep authenticate --code <CODE> — the code is on spacesheep.dev's agent sign-up page\n"); process.exit(2); }
     try {
       await approveCode(opts.code);
     } catch (e) {
       if (e.code === "ENOVERSINE") {
-        throw new Error("Versine isn't installed with this copy of spacesheep, so it can't approve the code — run `npx -y spacesheep@latest authenticate --code …` (npm installs it), or sign in on the page another way");
+        throw new Error("this copy of spacesheep can't approve sign-in codes (its optional @versine/cli isn't installed) — run `npx -y spacesheep@latest authenticate --code …`, or sign in on the page another way");
       }
       if (e.code === "EUSAGE") { console.error(`\n  ✗ ${e.message}\n`); process.exit(2); }
       throw Object.assign(new Error(e.hint ? `${e.message}\n  ${e.hint}` : e.message), { code: e.code });

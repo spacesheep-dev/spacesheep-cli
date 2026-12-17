@@ -195,7 +195,7 @@ test("an answer that isn't a key leaves the old sign-in, and no browser opens", 
 for (const [why, env, exchange, line] of [
   ["Versine can't prove who this is", { FAKE_VERSINE: "proof" }, undefined, /^\s*Signing in through the browser instead\./m],
   ["spacesheep hasn't switched it on", {}, () => [404, { error: "not found", code: "versine_off" }], null],
-  ["spacesheep refuses the token", {}, () => [403, { error: "That token is for another platform.", code: "versine_wrong_audience" }], /Versine sign-in didn't work: That token is for another platform\. Signing in through the browser instead\./],
+  ["spacesheep refuses the token", {}, () => [403, { error: "That token is for another platform.", code: "versine_wrong_audience" }], /Signing in with no browser didn't work: That token is for another platform\. Signing in through the browser instead\./],
 ]) {
   test(`${why}: the browser sign-in takes over`, async () => {
     const s = await server(exchange ? { exchange } : {});
@@ -245,7 +245,7 @@ test("without the library, login goes to the browser with nothing said about Ver
   try {
     const r = await run(["login"], s.origin);
     assert.ok(s.hits.includes("/cli/start"));
-    assert.ok(!/Versine/.test(r.stderr));
+    assert.ok(!/no browser didn't work|browser instead/.test(r.stderr));
   } finally { fs.renameSync(`${mod}.off`, mod); s.close(); }
 });
 
@@ -485,6 +485,6 @@ test("authenticate without the library says so plainly", async () => {
   try {
     const r = await run(["authenticate", "--code", APPROVE], s.origin, { VERSINE_URL: s.origin });
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /Versine isn't installed with this copy of spacesheep/);
+    assert.match(r.stderr, /can't approve sign-in codes/);
   } finally { fs.renameSync(`${mod}.off`, mod); s.close(); }
 });
