@@ -34,8 +34,8 @@ export async function idToken({ platform }) {
   process.stderr.write("  versine  Signed in as a***@example.com\\n");
   return { platform: { name: "Spacesheep", domain: platform }, identity: "idn_1", idToken: ${JSON.stringify(ID_TOKEN)} };
 }
-// 0.2.0 has neither browserCode nor finishLine (PROD-538); FAKE_VERSINE_BCODE stands in for
-// a release that has them: the code it returns, or "throw". FAKE_VERSINE_NO_FINISHLINE
+// 0.3.0 has browserCode and finishLine (PROD-538), 0.2.0 neither; FAKE_VERSINE_BCODE stands
+// in for a release that has them: the code it returns, or "throw". FAKE_VERSINE_NO_FINISHLINE
 // leaves finishLine out.
 export const browserCode = process.env.FAKE_VERSINE_BCODE ? async ({ platform }) => {
   note("browserCode " + platform);

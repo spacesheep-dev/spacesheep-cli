@@ -323,7 +323,7 @@ const commands = {
         log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""}. Key saved to ${cfg.configPath()}\n`);
       }
       // The code that finishes a sign-in started in a browser, in the library's own
-      // words (lib/login-versine.js browserCode; nothing with today's 0.2.0).
+      // words (lib/login-versine.js browserCode; @versine/cli 0.3.0 and newer).
       const finish = await browserCode({ log });
       if (finish) log(`  ${finish.line}\n`);
       return;
