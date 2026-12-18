@@ -23,15 +23,6 @@ const FAKE = `
 import fs from "node:fs";
 const note = (s) => process.env.FAKE_VERSINE_LOG && fs.appendFileSync(process.env.FAKE_VERSINE_LOG, s + "\\n");
 export function configureNetwork() { note("configureNetwork"); }
-// approve() asks the Versine server named by VERSINE_URL, as the real one does.
-export async function approve({ code, platform }) {
-  note("approve " + code + " " + platform);
-  process.stderr.write("  versine  Approving the sign-in\\n");
-  const r = await fetch(process.env.VERSINE_URL + "/v1/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, platform }) });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(d.message || "approve failed"); e.name = "VersineError"; e.code = d.code || "failed"; e.hint = d.hint; throw e; }
-  return { platform: d.platform, identity: d.identity };
-}
 export async function idToken({ platform }) {
   note("idToken " + platform);
   process.stderr.write("  versine  Proving your identity\\n");
@@ -87,12 +78,6 @@ async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = fa
       hits.push(req.url);
       const send = (status, body, headers = {}) => { res.writeHead(status, { "Content-Type": "application/json", ...headers }); res.end(body === undefined ? "" : JSON.stringify(body)); };
       if (req.url === "/api/cli/versine/exchange") { const [st, body, type] = exchange(); if (type) { res.writeHead(st, { "Content-Type": type }); return res.end(body); } return send(st, body); }
-      if (req.url === "/v1/approve") {
-        const got = JSON.parse(b || "{}");
-        hits.push(`approve:${got.code}:${got.platform}`);
-        if (got.code === "WXYZ-1234") return send(200, { platform: { name: "Spacesheep", domain: got.platform }, identity: "idn_1" });
-        return send(410, { code: "code_expired", message: "That sign-in code expired.", hint: "Start the sign-in again on the page." });
-      }
       if (req.url === "/api/account/keys/connect") return send(200, { key: issued, username: "ada" });
       if (req.url === "/api/cli/redeem") return send(200, { key: issued, username: "ada", name: "devbox" });
       if (req.url === "/api/cli/github/start") return send(200, { word: WORD, file: "spacesheep-sign-in.txt" });
@@ -427,78 +412,6 @@ test("install --code checks the new key once", async () => {
     assert.equal(r.config.key, KEY);
     assert.equal(s.hits.filter((h) => h === "mcp:tools/list").length, 1);
   } finally { s.close(); }
-});
-
-// `authenticate --code`, what Versine's agent sign-in page tells an agent to run.
-const APPROVE = "WXYZ-1234";
-test("authenticate approves the code with Versine, then signs this computer in", async () => {
-  const s = await server();
-  try {
-    const r = await run(["authenticate", "--code", APPROVE], s.origin, { VERSINE_URL: s.origin });
-    assert.equal(r.status, 0, r.stderr);
-    assert.ok(s.hits.includes(`approve:${APPROVE}:spacesheep.dev`));
-    assert.match(r.stderr, /Approved\. The sign-in in the browser will continue/);
-    assert.match(r.versine, /approve WXYZ-1234 spacesheep\.dev\nconfigureNetwork\nidToken/);
-    assert.equal(r.config.key, KEY);
-    assert.equal(r.stdout, "");
-    clean(r);
-  } finally { s.close(); }
-});
-
-test("authenticate on a computer with a working key only approves", async () => {
-  const s = await server();
-  try {
-    const r = await run(["authenticate", "--code", APPROVE], s.origin, { VERSINE_URL: s.origin }, { old: true });
-    assert.equal(r.status, 0, r.stderr);
-    assert.ok(!/idToken/.test(r.versine));
-    assert.equal(r.config.key, OLD_KEY);
-    clean(r);
-  } finally { s.close(); }
-});
-
-test("authenticate with a key that no longer works signs in again, checked first", async () => {
-  const s = await server({ issued: BAD_KEY, exchange: () => [200, { key: BAD_KEY }] });
-  try {
-    const r = await run(["authenticate", "--code", APPROVE], s.origin, { VERSINE_URL: s.origin }, { old: { key: "ss_" + "e".repeat(48) } });
-    assert.equal(r.status, 3, r.stderr);
-    assert.match(r.versine, /idToken/);
-    assert.equal(r.config.key, "ss_" + "e".repeat(48));
-    clean(r);
-  } finally { s.close(); }
-});
-
-test("authenticate with a code Versine refuses: its words and hint, exit 1, no sign-in", async () => {
-  const s = await server();
-  try {
-    const r = await run(["authenticate", "--code", "ABCD-0000"], s.origin, { VERSINE_URL: s.origin });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /That sign-in code expired\.\n\s+Start the sign-in again/);
-    assert.ok(!/idToken/.test(r.versine));
-    assert.equal(r.config, null);
-  } finally { s.close(); }
-});
-
-test("authenticate without --code, or with something that isn't one: exit 2, nothing sent", async () => {
-  const s = await server();
-  try {
-    for (const args of [["authenticate"], ["authenticate", "--code", "x; rm -rf /"]]) {
-      const r = await run(args, s.origin, { VERSINE_URL: s.origin });
-      assert.equal(r.status, 2);
-      assert.equal(r.versine, "");
-    }
-    assert.ok(!s.hits.some((h) => h.startsWith("approve:")));
-  } finally { s.close(); }
-});
-
-test("authenticate without the library says so plainly", async () => {
-  const s = await server();
-  const mod = path.join(cli, "node_modules");
-  fs.renameSync(mod, `${mod}.off`);
-  try {
-    const r = await run(["authenticate", "--code", APPROVE], s.origin, { VERSINE_URL: s.origin });
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /can't approve sign-in codes/);
-  } finally { fs.renameSync(`${mod}.off`, mod); s.close(); }
 });
 
 test("after login, a library with browserCode adds the code that finishes the browser's sign-in", async () => {

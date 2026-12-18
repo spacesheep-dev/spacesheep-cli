@@ -45,7 +45,7 @@ const { McpClient } = require("../lib/mcp");
 const os = require("os");
 const { deviceLogin, connectWithKey, redeemCode, agentClient } = require("../lib/login");
 const { githubLogin } = require("../lib/login-github");
-const { signIn, keepKey, approveCode, hasWorkingKey, browserCode } = require("../lib/login-versine");
+const { signIn, keepKey, browserCode } = require("../lib/login-versine");
 const { deploy } = require("../lib/deploy");
 const { updateNotice, selfUpdate } = require("../lib/update");
 const { refusalOf, EXIT_STOP_RETRYING } = require("../lib/refusals");
@@ -69,8 +69,6 @@ const HELP = `
                                            belongs to (the token never leaves this machine; a person claims
                                            the spaces later with the link it prints). Falls back to the
                                            browser sign-in when it can't.
-    spacesheep authenticate --code <CODE>  approve the code shown on spacesheep.dev's agent sign-up page, then
-                                           sign this computer in if it has no working key
     spacesheep connect <ss_key> [name]     sign in with no browser: mints this machine its own key, named
                                            after its hostname (or <name>); the pasted key is never stored
     spacesheep install [--only codex,cursor] [--skip work] [--no-skill] [--dry-run]
@@ -335,29 +333,6 @@ const commands = {
     const { key, username } = await deviceLogin(origins.mcp, log, { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) });
     cfg.writeConfig({ ...cfg.readConfig(), key, username, origin: origins.origin, appOrigin: origins.appOrigin });
     log(`\n  ✓ Signed in${username ? ` as @${username}` : ""}. Key saved to ${cfg.configPath()}\n`);
-  },
-  // `authenticate --code <CODE>`: what Versine's agent sign-in page on spacesheep.dev
-  // tells the agent to run. It approves the code, so the person's browser waiting
-  // there signs in; then it signs this computer in too, if it has no working key.
-  async authenticate(opts) {
-    if (opts.code === undefined) { console.error("\n  ✗ usage: spacesheep authenticate --code <CODE> — the code is on spacesheep.dev's agent sign-up page\n"); process.exit(2); }
-    try {
-      await approveCode(opts.code);
-    } catch (e) {
-      if (e.code === "ENOVERSINE") {
-        throw new Error("this copy of spacesheep can't approve sign-in codes (its optional @versine/cli isn't installed) — run `npx -y spacesheep@latest authenticate --code …`, or sign in on the page another way");
-      }
-      if (e.code === "EUSAGE") { console.error(`\n  ✗ ${e.message}\n`); process.exit(2); }
-      throw Object.assign(new Error(e.hint ? `${e.message}\n  ${e.hint}` : e.message), { code: e.code });
-    }
-    log(`\n  ✓ Approved. The sign-in in the browser will continue on its own.`);
-    const origins = cfg.snapshot();
-    if (await hasWorkingKey(origins)) return;
-    log(`  Signing this computer in too…`);
-    const got = await signIn(log, { name: opts.name, origins });
-    if (got.newAccount) log(`\n  Created your spacesheep account.`);
-    log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""}${got.machine ? ` on "${got.machine}"` : ""}. Key saved to ${cfg.configPath()}`);
-    log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>\n`);
   },
   async connect(opts) {
     const parent = cfg.cleanKey(opts._[0]);
