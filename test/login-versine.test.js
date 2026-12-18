@@ -7,7 +7,7 @@
 // refusal, the network) stops.
 const test = require("node:test");
 const assert = require("node:assert");
-const { versineLogin, keepKey, sanitize, DEFAULT_PLATFORM, FALLBACK } = require("../lib/login-versine");
+const { browserCode, emailSentLine, versineLogin, keepKey, sanitize, DEFAULT_PLATFORM, FALLBACK } = require("../lib/login-versine");
 
 const ORIGIN = "https://spacesheep.test";
 const ID_TOKEN = "eyJhbGciOiJFUzI1NiJ9." + "p".repeat(80) + "." + "s".repeat(86);
@@ -220,6 +220,9 @@ test("which answers fall back to the browser and which stop", async () => {
     [() => reply(404, "Not Found", "text/plain"), "EOFF"],
     [() => reply(404, { error: "off", code: "versine_off" }), "EOFF"],
     [() => reply(404, { error: "no such platform", code: "versine_unknown_platform" }), "ESTOP"],
+    // Versine not set up at spacesheep, or its keys unreadable: no key was minted.
+    [() => reply(503, { error: "not set up", code: "versine_unconfigured" }), "EREFUSED"],
+    [() => reply(503, { error: "keys", code: "versine_keys" }), "EREFUSED"],
   ]) {
     await assert.rejects(world({ exchange }).run(), (e) => e.code === code);
   }
@@ -260,4 +263,22 @@ test("a machine name with a secret in it, with no boundary, is never returned", 
   assert.ok(!got.name.includes(KEY) && !got.name.includes("ss_a1"));
   assert.ok(!sanitize(`box_${KEY} and x${ID_TOKEN}`).includes("ss_k"));
   assert.ok(!sanitize(`x${ID_TOKEN}`).includes("eyJ"));
+});
+
+test("browserCode sets up Versine's network first, as the sign-in does", async () => {
+  let network = 0;
+  const versine = { configureNetwork() { network++; }, async browserCode() { return { code: "WXYZ-2345" }; }, finishLine: (c) => `enter ${c}` };
+  const got = await browserCode({ versine, env: {} });
+  assert.equal(network, 1);
+  assert.deepEqual(got, { code: "WXYZ-2345", line: "enter WXYZ-2345" });
+});
+
+test("Versine emailed a code: EEMAILSENT, which never falls back, naming only the masked address", async () => {
+  const w = world({ prove: () => { const e = new Error("emailed"); e.code = "email_sent"; e.email = { address: "h…@example.com" }; throw e; } });
+  await assert.rejects(w.run({ email: "harsh@example.com" }), (e) => e.code === "EEMAILSENT" && e.message.includes("to h…@example.com") && !e.message.includes("harsh@"));
+  assert.deepEqual(w.seen.asked, [{ platform: DEFAULT_PLATFORM, email: "harsh@example.com" }]);
+  assert.equal(w.seen.sent.length, 0);
+  assert.ok(!FALLBACK.has("EEMAILSENT"));
+  // An address that isn't masked is left out rather than printed.
+  assert.ok(!emailSentLine({ address: "harsh@example.com" }).includes("harsh"));
 });

@@ -23,9 +23,16 @@ const FAKE = `
 import fs from "node:fs";
 const note = (s) => process.env.FAKE_VERSINE_LOG && fs.appendFileSync(process.env.FAKE_VERSINE_LOG, s + "\\n");
 export function configureNetwork() { note("configureNetwork"); }
-export async function idToken({ platform }) {
-  note("idToken " + platform);
+export async function idToken({ platform, email, code }) {
+  note("idToken " + platform + (email ? " email=" + email : "") + (code ? " code=" + code : ""));
   process.stderr.write("  versine  Proving your identity\\n");
+  // 0.4.0: nothing proves the user, so Versine emails a code and a link (or has no address).
+  if (process.env.FAKE_VERSINE === "email" && !code) {
+    const e = new Error("Versine emailed a code."); e.code = "email_sent";
+    e.email = { address: "a…@example.com", subject: "Sign in to Spacesheep", next: "spacesheep login --code <code>", expiresAt: "2026-12-18T20:00:00Z" };
+    throw e;
+  }
+  if (process.env.FAKE_VERSINE === "no_email") { const e = new Error("No address to email."); e.code = "no_email"; throw e; }
   if (process.env.FAKE_VERSINE === "proof") {
     const e = new Error("No sign-in on this machine proves who you are.");
     e.code = "no_method"; e.hint = "Sign in to GitHub with gh auth login.";
@@ -635,5 +642,41 @@ test("mcp add codex keeps other spacesheep connections", async () => {
     assert.ok(text.startsWith(others), text);
     assert.equal(text.match(/^\[mcp_servers\.spacesheep\]$/gm).length, 1);
     assert.doesNotMatch(text, /command = "old"/);
+  } finally { s.close(); }
+});
+
+test("Versine emailed a code: one line with the masked address, exit 2, and no browser sign-in", async () => {
+  const s = await server();
+  try {
+    const r = await run(["login", "--email", "ada@example.com"], s.origin, { FAKE_VERSINE: "email" });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.versine, /idToken spacesheep\.dev email=ada@example\.com/);
+    assert.match(r.stderr, /Versine emailed a sign-in code to a…@example\.com\. If you can read that inbox, finish with `spacesheep login --code <code>`; otherwise your user can tap the link in that email, then run `spacesheep login` again\./);
+    assert.ok(!r.stderr.includes("ada@example.com") && !r.stdout.includes("ada@example.com"), "the address was printed");
+    assert.ok(!s.hits.includes("/cli/start"), "the browser sign-in started");
+    assert.ok(!s.hits.includes("/api/cli/versine/exchange"));
+  } finally { s.close(); }
+});
+
+test("--code finishes the emailed sign-in; an ssc_ code is still the /start prompt's", async () => {
+  const s = await server();
+  try {
+    const r = await run(["login", "--code", "123456", "--name", "devbox"], s.origin, { FAKE_VERSINE: "email" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.versine, /idToken spacesheep\.dev code=123456/);
+    assert.equal(r.config.key, KEY);
+    const bad = await run(["login", "--code", "ssc_nope"], s.origin, {});
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /that isn't a setup code/);
+    assert.ok(!/idToken/.test(bad.versine || ""));
+  } finally { s.close(); }
+});
+
+test("no address to email: the browser sign-in takes over, as before", async () => {
+  const s = await server();
+  try {
+    const r = await run(["login"], s.origin, { FAKE_VERSINE: "no_email" });
+    assert.ok(s.hits.includes("/cli/start"), "the browser sign-in didn't start");
+    assert.match(r.stderr, /Signing in through the browser instead\./);
   } finally { s.close(); }
 });

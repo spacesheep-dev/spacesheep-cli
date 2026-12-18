@@ -64,6 +64,8 @@ const HELP = `
     spacesheep login                       sign in (stores a key in ~/.config/spacesheep). Signs in with no
                                            browser when it can; otherwise prints a link to approve.
     spacesheep login --browser             skip the no-browser sign-in: print a link to approve instead
+    spacesheep login --email a@b.c         where Versine emails a sign-in code when nothing on this machine proves who you are
+    spacesheep login --code <code>         finish with the code from that email
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
                                            (no browser: you approved it by copying it while signed in)
     spacesheep login --github              sign in with no browser, as the GitHub account this machine's token
@@ -270,7 +272,8 @@ const commands = {
   async login(opts) {
     // `--code ssc_…`: the one-time code in the personal prompt on spacesheep.dev/start.
     // Already approved, so no browser: the code becomes a key named after this machine.
-    if (opts.code !== undefined) {
+    // Any other `--code` is the one Versine emailed (plain login below takes it).
+    if (opts.code !== undefined && /^\s*ssc_/.test(String(opts.code))) {
       if (opts.scope) throw new Error("--code signs in with a full key; --scope doesn't apply to it");
       const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
       const { key, username, name: saved } = await redeemCode(cfg.appOrigin(), opts.code, name, log, agentClient(process.env));
@@ -318,7 +321,19 @@ const commands = {
     // Plain `login`: Versine first, then the browser (lib/login-versine.js). --browser,
     // and --github that didn't work, go straight to the browser.
     if (!scope) {
-      const got = await signIn(log, { name: opts.name, versine: !opts.github && !opts.browser });
+      // `--email a@b.c` / `--code 123456`: where Versine emails a code, and that code.
+      const versineOpts = { email: (opts.emails || [])[0], code: opts.code !== undefined ? String(opts.code).trim() : undefined };
+      let got;
+      try {
+        got = await signIn(log, { name: opts.name, versine: !opts.github && !opts.browser, versineOpts });
+      } catch (e) {
+        if (e.code !== "EEMAILSENT") throw e;
+        // Waiting on the inbox, not a failure to retry: one line, and exit 2.
+        if (opts.json) out({ ok: false, code: "email_sent", message: e.message });
+        else log(`\n  ${e.message}\n`);
+        process.exitCode = 2;
+        return;
+      }
       if (got.via === "versine") {
         if (got.newAccount) log(`\n  Created your spacesheep account.`);
         log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""} on "${got.machine}". Key saved to ${cfg.configPath()}`);
