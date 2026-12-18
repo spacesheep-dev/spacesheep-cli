@@ -15,7 +15,7 @@
     "node": ">=20"
   },
   "optionalDependencies": {
-    "@versine/cli": "0.4.0"
+    "@versine/cli": "^0.4.0"
   },
   "keywords": [
     "spacesheep",
