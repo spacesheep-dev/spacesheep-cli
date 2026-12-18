@@ -45,7 +45,7 @@ const { McpClient } = require("../lib/mcp");
 const os = require("os");
 const { deviceLogin, connectWithKey, redeemCode, agentClient } = require("../lib/login");
 const { githubLogin } = require("../lib/login-github");
-const { signIn, keepKey, approveCode, hasWorkingKey } = require("../lib/login-versine");
+const { signIn, keepKey, approveCode, hasWorkingKey, browserCode } = require("../lib/login-versine");
 const { deploy } = require("../lib/deploy");
 const { updateNotice, selfUpdate } = require("../lib/update");
 const { refusalOf, EXIT_STOP_RETRYING } = require("../lib/refusals");
@@ -87,6 +87,8 @@ const HELP = `
                                            stdin, never on screen. --package <npm spec> pins the version
     spacesheep mcp                         the spacesheep MCP server over stdio, on this machine's key —
                                            what install points every harness at
+    spacesheep mcp add codex|claude        connect one agent on the key \`login\` saved: writes a spacesheep
+                                           entry to its config (no browser, no OAuth). Sign in first
     spacesheep mcp status | uninstall      which harnesses go through it; take it out of them
     spacesheep logout                      forget the stored key
     spacesheep whoami                      who the stored key belongs to
@@ -322,6 +324,10 @@ const commands = {
       } else {
         log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""}. Key saved to ${cfg.configPath()}\n`);
       }
+      // The code that finishes a sign-in started in a browser, when Versine's library
+      // can make one (lib/login-versine.js browserCode; nothing with today's 0.2.0).
+      const code = await browserCode({ log });
+      if (code) log(`  To finish, enter this code on the sign-in page: ${code}\n`);
       return;
     }
     // A streams-only key can't open the tools by design, so it isn't checked there.
@@ -551,9 +557,10 @@ const commands = {
     const ins = require("../lib/install");
     const sub = opts._[0];
     if (sub === "install") return ins.run(opts, log, out);
+    if (sub === "add") return ins.add(opts, log, out);
     if (sub === "status") return ins.status(opts, out, log);
     if (sub === "uninstall") return ins.uninstall(opts, log, out);
-    throw new Error("usage: spacesheep mcp (the stdio server harnesses run) | mcp install | mcp status | mcp uninstall [--only …] [--dry-run]");
+    throw new Error("usage: spacesheep mcp (the stdio server harnesses run) | mcp add codex|claude | mcp install | mcp status | mcp uninstall [--only …] [--dry-run]");
   },
   async update() { return selfUpdate(log); },
   async memory(opts) {

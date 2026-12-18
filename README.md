@@ -17,6 +17,21 @@ to in the dashboard. If the folder now holds a different page (its `<title>` cha
 `deploy` stops rather than replace the old one: pass `--space <url>` to update it
 anyway, or `--new` to publish the page as a new space. GitHub Actions skips that check.
 
+## Connect one coding agent
+
+```bash
+npx spacesheep login          # sign in first
+npx spacesheep mcp add codex  # or: npx spacesheep mcp add claude
+```
+
+`mcp add` writes one `spacesheep` entry to that agent's config, signed in with the
+key `login` saved, so it needs no browser or OAuth: Codex runs this CLI's local MCP
+server (`spacesheep mcp`) from `~/.codex/config.toml`, and Claude Code connects to
+`https://mcp.spacesheep.dev/mcp` from `~/.claude.json`, with a headers helper that
+prints the key on each connect. Every other server and setting in the file stays as
+it was. A new session of the agent shows the tools. `--dry-run` shows what would
+change.
+
 ## Connect every coding agent on a machine at once
 
 ```bash
@@ -474,6 +489,7 @@ npx -y spacesheep@latest skills lint --json      # for CI: exits 1 when the fold
 | `spacesheep connect <ss_key> [name]` | Sign in with no browser. Mints this machine its own key, named after its hostname (or `name`), and stores that; the pasted key is never written to disk |
 | `spacesheep install` | Connect every coding harness on this machine (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Windsurf, VS Code, opencode) through this machine's one key, and install the `/sheep` skill. Options: `--code`, `--key`, `--only`, `--skip`, `--no-skill`, `--dry-run`, `--ssh host1,host2`, `--package <npm spec>` |
 | `spacesheep mcp` | The spacesheep MCP server over stdio, on this machine's key — what `install` points every harness at |
+| `spacesheep mcp add codex \| claude` | Connect one agent on the key `login` saved: one `spacesheep` entry in its config, no browser or OAuth. Sign in first; it never signs in itself |
 | `spacesheep mcp status \| uninstall` | Which harnesses go through it; take it out of them |
 | `spacesheep logout` | Forget the stored key |
 | `spacesheep whoami` | Who the current key belongs to |

@@ -43,6 +43,13 @@ export async function idToken({ platform }) {
   process.stderr.write("  versine  Signed in as a***@example.com\\n");
   return { platform: { name: "Spacesheep", domain: platform }, identity: "idn_1", idToken: ${JSON.stringify(ID_TOKEN)} };
 }
+// 0.2.0 has no browserCode (PROD-538); FAKE_VERSINE_BCODE stands in for a release that has
+// it: the code it returns, or "throw".
+export const browserCode = process.env.FAKE_VERSINE_BCODE ? async ({ platform }) => {
+  note("browserCode " + platform);
+  if (process.env.FAKE_VERSINE_BCODE === "throw") throw new Error("no browser sign-in is waiting");
+  return { code: process.env.FAKE_VERSINE_BCODE, expiresIn: 120 };
+} : undefined;
 `;
 
 let root, cli;
@@ -119,8 +126,9 @@ async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = fa
  * config instead of the environment. GitHub's API is sent to the local server by a
  * preload, since the CLI's GitHub address is a constant.
  */
-function run(args, origin, env = {}, { old, originsIn = "env" } = {}) {
+function run(args, origin, env = {}, { old, originsIn = "env", seed } = {}) {
   const dir = fs.mkdtempSync(path.join(root, "cfg-"));
+  if (seed) seed(dir);
   const log = path.join(dir, "versine.log");
   const preload = path.join(dir, "github.js");
   fs.writeFileSync(preload, `const f = globalThis.fetch; globalThis.fetch = (u, i) => f(String(u).replace("https://api.github.com", ${JSON.stringify(origin)}), i);`);
@@ -141,7 +149,7 @@ function run(args, origin, env = {}, { old, originsIn = "env" } = {}) {
       let config = null;
       try { config = JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8")); } catch {}
       const versine = fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
-      resolve({ status, stdout, stderr, config, versine });
+      resolve({ status, stdout, stderr, config, versine, dir });
     });
   });
 }
@@ -487,4 +495,101 @@ test("authenticate without the library says so plainly", async () => {
     assert.equal(r.status, 1);
     assert.match(r.stderr, /can't approve sign-in codes/);
   } finally { fs.renameSync(`${mod}.off`, mod); s.close(); }
+});
+
+test("after login, a library with browserCode adds the code that finishes the browser's sign-in", async () => {
+  const s = await server();
+  try {
+    const r = await run(["login", "--name", "devbox"], s.origin, { FAKE_VERSINE_BCODE: "WXYZ-2345" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.versine, /browserCode spacesheep\.dev/);
+    assert.match(r.stderr, /✓ Signed in as @ada on "devbox"[\s\S]*To finish, enter this code on the sign-in page: WXYZ-2345\n/);
+    assert.equal(r.stdout, "");
+    clean(r);
+  } finally { s.close(); }
+});
+
+for (const [why, env] of [
+  ["today's library has no browserCode", {}],
+  ["browserCode fails", { FAKE_VERSINE_BCODE: "throw" }],
+  ["browserCode returns something that isn't a code", { FAKE_VERSINE_BCODE: "not a code" }],
+]) {
+  test(`${why}: login still succeeds, with no code line`, async () => {
+    const s = await server();
+    try {
+      const r = await run(["login", "--name", "devbox"], s.origin, env);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.config.key, KEY);
+      assert.doesNotMatch(r.stderr, /To finish/);
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+// `mcp add <agent>`: one entry, on the key `login` saved, with no sign-in of its own.
+for (const [which, file, check] of [
+  ["codex", ".codex/config.toml", (text, bin) => {
+    assert.match(text, /\[mcp_servers\.spacesheep\]/);
+    assert.ok(text.includes(bin), text);
+    assert.match(text, /\[mcp_servers\.other\]/, "another server was dropped");
+  }],
+  ["claude", ".claude.json", (text, bin) => {
+    const j = JSON.parse(text);
+    assert.equal(j.mcpServers.spacesheep.type, "http");
+    assert.match(j.mcpServers.spacesheep.url, /\/mcp$/);
+    assert.ok(j.mcpServers.spacesheep.headersHelper.includes(bin) && / mcp headers$/.test(j.mcpServers.spacesheep.headersHelper), j.mcpServers.spacesheep.headersHelper);
+    assert.deepEqual(j.mcpServers.other, { type: "http", url: "https://example.com/mcp" }, "another server was dropped");
+    assert.equal(j.numStartups, 3);
+  }],
+]) {
+  test(`mcp add ${which}: writes its spacesheep entry on the saved key, and nothing else`, async () => {
+    const s = await server();
+    try {
+      const seed = (dir) => {
+        if (which === "codex") { fs.mkdirSync(path.join(dir, ".codex")); fs.writeFileSync(path.join(dir, file), '[mcp_servers.other]\ncommand = "other"\n'); }
+        else { fs.mkdirSync(path.join(dir, ".claude")); fs.writeFileSync(path.join(dir, file), JSON.stringify({ numStartups: 3, mcpServers: { other: { type: "http", url: "https://example.com/mcp" } } })); }
+        // Another agent on the same machine stays untouched.
+        fs.mkdirSync(path.join(dir, ".cursor"));
+      };
+      const r = await run(["mcp", "add", which], s.origin, {}, { old: true, seed });
+      assert.equal(r.status, 0, r.stderr);
+      check(fs.readFileSync(path.join(r.dir, file), "utf8"), path.join(cli, "bin", "spacesheep.js"));
+      assert.ok(!fs.existsSync(path.join(r.dir, ".cursor", "mcp.json")), "another agent was connected");
+      assert.match(r.stderr, which === "codex" ? /A new Codex task shows the tools\./ : /A new Claude Code session shows the tools\./);
+      // The key was checked against the tools; no sign-in, no browser, no Versine.
+      assert.ok(s.hits.includes("mcp:tools/list"));
+      assert.ok(!s.hits.includes("/cli/start") && !s.hits.includes("/api/cli/versine/exchange"));
+      assert.equal(r.versine, "");
+      // Nothing that isn't the config entry: no skills.
+      assert.ok(!fs.existsSync(path.join(r.dir, ".claude", "skills")) && !fs.existsSync(path.join(r.dir, ".codex", "skills")));
+      clean(r);
+      // The key itself is in no file mcp add wrote.
+      assert.ok(!fs.readFileSync(path.join(r.dir, file), "utf8").includes(OLD_KEY));
+    } finally { s.close(); }
+  });
+}
+
+test("mcp add with no saved key says to run login first, and signs nothing in", async () => {
+  const s = await server();
+  try {
+    const r = await run(["mcp", "add", "codex"], s.origin);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /run `npx spacesheep login` first, then `npx spacesheep mcp add codex`/);
+    // Only the doors table every command reads at start: no sign-in, no key check.
+    assert.deepEqual(s.hits.filter((h) => h !== "/v1/doors.json"), []);
+    assert.equal(r.versine, "");
+    assert.ok(!fs.existsSync(path.join(r.dir, ".codex", "config.toml")));
+  } finally { s.close(); }
+});
+
+test("mcp add names only codex or claude", async () => {
+  const s = await server();
+  try {
+    for (const args of [["mcp", "add"], ["mcp", "add", "cursor"]]) {
+      const r = await run(args, s.origin, {}, { old: true });
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /usage: spacesheep mcp add codex \| claude/);
+    }
+    assert.deepEqual(s.hits.filter((h) => h !== "/v1/doors.json"), []);
+  } finally { s.close(); }
 });
