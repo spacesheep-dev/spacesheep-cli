@@ -627,3 +627,66 @@ test("--browser signs in over a key saved for another account", async () => {
     assert.equal(r.versine, "");
   } finally { s.close(); }
 });
+
+// `mcp add claude` writes only the active Claude config, `mcp add codex` only CODEX_HOME's.
+const CLAUDE_HOMES = (dir) => {
+  fs.mkdirSync(path.join(dir, ".claude"));
+  fs.writeFileSync(path.join(dir, ".claude.json"), JSON.stringify({ numStartups: 1 }));
+  fs.mkdirSync(path.join(dir, ".claude-work"));
+  fs.writeFileSync(path.join(dir, ".claude-work", ".claude.json"), JSON.stringify({ numStartups: 2 }));
+};
+const hasEntry = (file) => !!(JSON.parse(fs.readFileSync(file, "utf8")).mcpServers || {}).spacesheep;
+
+test("mcp add claude: only the default Claude home, with another one on the machine", async () => {
+  const s = await server();
+  try {
+    const r = await run(["mcp", "add", "claude"], s.origin, {}, { old: true, seed: CLAUDE_HOMES });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(hasEntry(path.join(r.dir, ".claude.json")));
+    assert.ok(!hasEntry(path.join(r.dir, ".claude-work", ".claude.json")), "the other Claude home was changed");
+  } finally { s.close(); }
+});
+
+test("mcp add claude: only CLAUDE_CONFIG_DIR's home when it is set", async () => {
+  const s = await server();
+  try {
+    const r = await run(["mcp", "add", "claude"], s.origin, (dir) => ({ CLAUDE_CONFIG_DIR: path.join(dir, ".claude-work") }), { old: true, seed: CLAUDE_HOMES });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(hasEntry(path.join(r.dir, ".claude-work", ".claude.json")));
+    assert.ok(!hasEntry(path.join(r.dir, ".claude.json")), "the default Claude home was changed");
+  } finally { s.close(); }
+});
+
+test("mcp add codex: only CODEX_HOME's config when it is set", async () => {
+  const s = await server();
+  try {
+    const seed = (dir) => { fs.mkdirSync(path.join(dir, ".codex")); fs.mkdirSync(path.join(dir, "codex-alt")); };
+    const r = await run(["mcp", "add", "codex"], s.origin, (dir) => ({ CODEX_HOME: path.join(dir, "codex-alt") }), { old: true, seed });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(fs.readFileSync(path.join(r.dir, "codex-alt", "config.toml"), "utf8"), /\[mcp_servers\.spacesheep\]/);
+    assert.ok(!fs.existsSync(path.join(r.dir, ".codex", "config.toml")), "~/.codex was changed");
+  } finally { s.close(); }
+});
+
+// An entry that couldn't be written is a failure, with the reason.
+for (const json of [false, true]) {
+  test(`mcp add claude${json ? " --json" : ""}: a config that isn't plain JSON fails and says why`, async () => {
+    const s = await server();
+    try {
+      const seed = (dir) => { fs.mkdirSync(path.join(dir, ".claude")); fs.writeFileSync(path.join(dir, ".claude.json"), "{ // not json\n"); };
+      const r = await run(["mcp", "add", "claude", ...(json ? ["--json"] : [])], s.origin, {}, { old: true, seed });
+      assert.equal(r.status, 1, r.stderr);
+      assert.equal(fs.readFileSync(path.join(r.dir, ".claude.json"), "utf8"), "{ // not json\n");
+      if (json) {
+        const j = JSON.parse(r.stdout);
+        assert.equal(j.ok, false);
+        assert.equal(j.error.code, "install_failed");
+        assert.match(j.error.message, /isn't plain JSON/);
+      } else {
+        assert.match(r.stderr, /couldn't add spacesheep to Claude Code .*isn't plain JSON/);
+        assert.doesNotMatch(r.stderr, /shows the tools/);
+      }
+      clean(r);
+    } finally { s.close(); }
+  });
+}

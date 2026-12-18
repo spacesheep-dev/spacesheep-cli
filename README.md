@@ -26,11 +26,12 @@ npx spacesheep mcp add codex  # or: npx spacesheep mcp add claude
 
 `mcp add` writes one `spacesheep` entry to that agent's config, signed in with the
 key `login` saved, so it needs no browser or OAuth: Codex runs this CLI's local MCP
-server (`spacesheep mcp`) from `~/.codex/config.toml`, and Claude Code connects to
-`https://mcp.spacesheep.dev/mcp` from `~/.claude.json`, with a headers helper that
+server (`spacesheep mcp`) from `$CODEX_HOME/config.toml` (else `~/.codex`), and Claude
+Code connects to `https://mcp.spacesheep.dev/mcp` from the active config only
+(`$CLAUDE_CONFIG_DIR/.claude.json` when that is set, else `~/.claude.json`), with a headers helper that
 prints the key on each connect. Every other server and setting in the file stays as
 it was. A new session of the agent shows the tools. `--dry-run` shows what would
-change.
+change. A config it can't write (not plain JSON, say) fails with the reason and exit 1.
 
 ## Connect every coding agent on a machine at once
 
