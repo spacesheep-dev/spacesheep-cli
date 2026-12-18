@@ -483,7 +483,7 @@ npx -y spacesheep@latest skills lint --json      # for CI: exits 1 when the fold
 
 | Command | What it does |
 |---|---|
-| `spacesheep login` | Sign in; stores a key in `~/.config/spacesheep/config.json`. Signs in with no browser when it can; otherwise prints a link to approve. A key already saved for another account is kept (exit 1; `account_mismatch` with `--json`): `spacesheep logout` first to switch. `install` and `sessions install` sign in the same way |
+| `spacesheep login` | Sign in; stores a key in `~/.config/spacesheep/config.json`. Signs in with no browser when it can; otherwise prints a link to approve. `install` and `sessions install` sign in the same way |
 | `spacesheep login --browser` | Skip the no-browser sign-in and print a link to approve |
 | `spacesheep login --code ssc_…` | Sign in with the one-time code in the prompt at [spacesheep.dev/start](https://spacesheep.dev/start): no browser, because copying it while signed in was the approval. Works once, for 30 minutes; mints this machine its own key, named after its hostname (or `--name`) |
 | `spacesheep login --github` | Sign in with no browser, as the GitHub account this machine's token belongs to (`gh` signed in, or `GH_TOKEN`). The token never leaves the machine: a one-time word goes into a secret gist, spacesheep reads who owns it, and the gist is deleted. Spaces published this way belong to the GitHub account until a person opens the claim link it prints. Falls back to the browser sign-in when it can't (no token, a token without the `gist` scope, or spacesheep hasn't switched it on) |

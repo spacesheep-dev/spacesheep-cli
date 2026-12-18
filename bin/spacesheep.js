@@ -45,7 +45,7 @@ const { McpClient } = require("../lib/mcp");
 const os = require("os");
 const { deviceLogin, connectWithKey, redeemCode, agentClient } = require("../lib/login");
 const { githubLogin } = require("../lib/login-github");
-const { signIn, keepKey, browserCode } = require("../lib/login-versine");
+const { signIn, browserCode } = require("../lib/login-versine");
 const { deploy } = require("../lib/deploy");
 const { updateNotice, selfUpdate } = require("../lib/update");
 const { refusalOf, EXIT_STOP_RETRYING } = require("../lib/refusals");
@@ -63,7 +63,6 @@ const HELP = `
   Usage
     spacesheep login                       sign in (stores a key in ~/.config/spacesheep). Signs in with no
                                            browser when it can; otherwise prints a link to approve.
-                                           Keeps a key saved for another account (logout first to switch)
     spacesheep login --browser             skip the no-browser sign-in: print a link to approve instead
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
                                            (no browser: you approved it by copying it while signed in)
@@ -274,9 +273,13 @@ const commands = {
     if (opts.code !== undefined) {
       if (opts.scope) throw new Error("--code signs in with a full key; --scope doesn't apply to it");
       const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
-      const origins = cfg.snapshot();
-      const { key, username, name: saved } = await redeemCode(origins.app, opts.code, name, log, agentClient(process.env));
-      await keepKey(key, { username, machine: saved }, { origins });
+      const { key, username, name: saved } = await redeemCode(cfg.appOrigin(), opts.code, name, log, agentClient(process.env));
+      cfg.writeConfig({
+        ...cfg.readConfig(), key, username, machine: saved,
+        origin: process.env.SPACESHEEP_ORIGIN || undefined,
+        appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined,
+      });
+      await client().call("list_spaces").catch((e) => { if (e.code === "EAUTH" || e.code === "ENET") throw e; });
       log(`\n  ✓ Signed in${username ? ` as @${username}` : ""} on "${saved}". Key saved to ${cfg.configPath()}`);
       log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>\n`);
       return;
@@ -287,18 +290,14 @@ const commands = {
     if (opts.github) {
       if (opts.scope) throw new Error("--github signs in with a full key; --scope doesn't apply to it");
       const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
-      const origins = cfg.snapshot();
-      let got = null;
       try {
-        got = await githubLogin(origins.app, name, log, agentClient(process.env));
-      } catch (e) {
-        if (e.code === "ENET") throw e;
-        log(`\n  GitHub sign-in didn't work: ${e.message}`);
-        log(`  Signing in through the browser instead.\n`);
-      }
-      if (got) {
-        // Checked before it is saved, so a bad key never replaces a good one.
-        await keepKey(got.key, { username: got.username, machine: got.name }, { origins });
+        const got = await githubLogin(cfg.appOrigin(), name, log, agentClient(process.env));
+        cfg.writeConfig({
+          ...cfg.readConfig(), key: got.key, username: got.username, machine: got.name,
+          origin: process.env.SPACESHEEP_ORIGIN || undefined,
+          appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined,
+        });
+        await client().call("list_spaces").catch((e) => { if (e.code === "EAUTH" || e.code === "ENET") throw e; });
         log(`\n  ✓ Signed in as the GitHub account @${got.github} on "${got.name}"${got.username ? ` (spacesheep @${got.username})` : ""}. Key saved to ${cfg.configPath()}`);
         log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>`);
         if (got.claimUrl) {
@@ -307,29 +306,19 @@ const commands = {
           log(`    ${got.claimUrl}\n`);
         }
         return;
+      } catch (e) {
+        if (e.code === "ENET") throw e;
+        log(`\n  GitHub sign-in didn't work: ${e.message}`);
+        log(`  Signing in through the browser instead.\n`);
       }
     }
     // `--scope stream`: a key that can only push to your streams — the kind to leave on a lab box.
     const scope = opts.scope === "stream" || opts.scope === "streams" ? "stream" : undefined;
     if (opts.scope && !scope) throw new Error(`--scope takes "stream" (a streams-only key); without it the key is a full one`);
-    // Plain `login`: Versine first, for a person at a terminal as much as an agent, then
-    // the browser (lib/login-versine.js). --github that didn't work goes straight to the
-    // browser: it asked for GitHub, not Versine.
-    // --browser skips Versine for the browser sign-in, as --github that didn't work does.
+    // Plain `login`: Versine first, then the browser (lib/login-versine.js). --browser,
+    // and --github that didn't work, go straight to the browser.
     if (!scope) {
-      let got;
-      try {
-        got = await signIn(log, { name: opts.name, versine: !opts.github && !opts.browser });
-      } catch (e) {
-        // Another account's key is saved: it stays, and the error says how to switch.
-        if (e.code !== "EOTHERACCOUNT") throw e;
-        if (opts.json) {
-          out({ ok: false, error: { code: "account_mismatch", message: e.message, hint: e.hint }, saved_username: e.saved, versine_username: e.signedIn });
-          process.exitCode = 1;
-          return;
-        }
-        throw Object.assign(new Error(`${e.message}.\n  ${e.hint}`), { code: e.code });
-      }
+      const got = await signIn(log, { name: opts.name, versine: !opts.github && !opts.browser });
       if (got.via === "versine") {
         if (got.newAccount) log(`\n  Created your spacesheep account.`);
         log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""} on "${got.machine}". Key saved to ${cfg.configPath()}`);
@@ -346,10 +335,8 @@ const commands = {
       if (opts.json) out({ ok: true, via: got.via, username: got.username || null, machine: got.machine || null, new_account: !!got.newAccount, browser_code: finish ? finish.code : null });
       return;
     }
-    // A streams-only key can't open the tools by design, so it isn't checked there.
-    const origins = cfg.snapshot();
-    const { key, username } = await deviceLogin(origins.mcp, log, { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) });
-    cfg.writeConfig({ ...cfg.readConfig(), key, username, origin: origins.origin, appOrigin: origins.appOrigin });
+    const { key, username } = await deviceLogin(cfg.origin(), log, { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) });
+    cfg.writeConfig({ ...cfg.readConfig(), key, username, origin: process.env.SPACESHEEP_ORIGIN || undefined });
     log(`\n  ✓ Signed in${username ? ` as @${username}` : ""}. Key saved to ${cfg.configPath()}\n`);
   },
   async connect(opts) {
@@ -523,8 +510,7 @@ const commands = {
       const raw = cfg.cleanKey(opts._[1] || (await readStdin()));
       if (!raw.startsWith("ss_")) throw new Error("usage: … | spacesheep keys save   (reads an ss_ key from stdin)");
       await require("../lib/stream").checkKey(cfg, raw);
-      // A key of unknown owner: the username saved for the one it replaces goes with it.
-      cfg.writeConfig({ ...cfg.readConfig(), key: raw, username: undefined, machine: opts.name || os.hostname().split(".")[0], origin: process.env.SPACESHEEP_ORIGIN || undefined, appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined });
+      cfg.writeConfig({ ...cfg.readConfig(), key: raw, machine: opts.name || os.hostname().split(".")[0], origin: process.env.SPACESHEEP_ORIGIN || undefined, appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined });
       log(`  ✓ Key saved to ${cfg.configPath()}`);
       return;
     }

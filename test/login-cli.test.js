@@ -255,11 +255,7 @@ test("without the library, login goes to the browser with nothing said about Ver
 // Each way in that issues a key, checked before it is saved: the old sign-in stays
 // whenever the check isn't a plain yes.
 const CODE = "ssc_" + "0".repeat(32);
-const WAYS = [
-  ["Versine", ["login"], {}],
-  ["--github", ["login", "--github"], { GH_TOKEN: "gho_" + "t".repeat(36) }],
-  ["--code", ["login", "--code", CODE], {}],
-];
+const WAYS = [["Versine", ["login"], {}]];
 for (const [way, args, env] of WAYS) {
   test(`${way}: a key that works is saved with the origins it came from`, async () => {
     const s = await server();
@@ -363,31 +359,6 @@ test("install signs in through Versine and keeps the key it checked", async () =
     clean(r);
   } finally { s.close(); }
 });
-
-for (const [flag, value] of [["--code", CODE], ["--key", "ss_" + "c".repeat(48)]]) {
-  test(`install ${flag}: a key the MCP refuses is never saved`, async () => {
-    const s = await server({ issued: BAD_KEY });
-    try {
-      const r = await run(["install", "--no-skill", flag, value], s.origin, {}, { old: true });
-      assert.notEqual(r.status, 0, r.stderr);
-      assert.equal(r.config.key, OLD_KEY);
-      clean(r);
-    } finally { s.close(); }
-  });
-}
-
-for (const [way, args, env] of [...WAYS, ["install", ["install", "--no-skill"], {}], ["install --code", ["install", "--no-skill", "--code", CODE], {}]]) {
-  test(`${way}: a 200 from the MCP that isn't an answer leaves the old sign-in`, async () => {
-    const s = await server({ mcp: "empty" });
-    try {
-      const r = await run(args, s.origin, env, { old: way.startsWith("install") ? { key: undefined } : true });
-      assert.equal(r.status, 1, r.stderr);
-      assert.notEqual(r.config && r.config.key, KEY);
-      if (!way.startsWith("install")) assert.equal(r.config.key, OLD_KEY);
-      clean(r);
-    } finally { s.close(); }
-  });
-}
 
 test("the browser sign-in: a key the MCP refuses is never saved", async () => {
   const s = await server({ issued: BAD_KEY, device: true });
@@ -570,66 +541,6 @@ test("--browser never calls Versine and signs in through the browser", async () 
   } finally { s.close(); }
 });
 
-// A key saved for one account is never swapped for another's by a Versine sign-in.
-test("a key saved for another account is kept, and login says how to switch", async () => {
-  const s = await server();
-  try {
-    const r = await run(["login"], s.origin, { FAKE_VERSINE_BCODE: "WXYZ-2345" }, { old: { username: "grace" } });
-    assert.equal(r.status, 1, r.stderr);
-    assert.equal(r.config.key, OLD_KEY);
-    assert.equal(r.config.username, "grace");
-    assert.match(r.stderr, /already signed in to spacesheep as @grace, and Versine signed in as @ada/);
-    assert.match(r.stderr, /run `spacesheep logout`, then `spacesheep login`/);
-    // Never checked, never saved, and no code for a sign-in that wasn't kept.
-    assert.ok(!s.hits.includes("mcp:tools/list"));
-    assert.doesNotMatch(r.stderr, /To finish/);
-    assert.ok(!s.hits.includes("/cli/start"));
-    clean(r);
-  } finally { s.close(); }
-});
-
-test("--json: another account's saved key is a stable error code", async () => {
-  const s = await server();
-  try {
-    const r = await run(["login", "--json"], s.origin, {}, { old: { username: "grace" } });
-    assert.equal(r.status, 1, r.stderr);
-    const j = JSON.parse(r.stdout);
-    assert.equal(j.ok, false);
-    assert.equal(j.error.code, "account_mismatch");
-    assert.equal(j.saved_username, "grace");
-    assert.equal(j.versine_username, "ada");
-    assert.equal(r.config.key, OLD_KEY);
-    clean(r);
-  } finally { s.close(); }
-});
-
-for (const [what, old] of [["the same account", { username: "ada" }], ["the same account, spelled in another case", { username: "Ada" }], ["a saved key with no username", { username: undefined }]]) {
-  test(`${what}: the saved key is refreshed`, async () => {
-    const s = await server();
-    try {
-      const r = await run(["login", "--json"], s.origin, { FAKE_VERSINE_BCODE: "WXYZ-2345" }, { old });
-      assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.config.key, KEY);
-      assert.equal(r.config.username, "ada");
-      const j = JSON.parse(r.stdout);
-      assert.equal(j.ok, true);
-      assert.equal(j.via, "versine");
-      assert.equal(j.browser_code, "WXYZ-2345");
-      clean(r);
-    } finally { s.close(); }
-  });
-}
-
-test("--browser signs in over a key saved for another account", async () => {
-  const s = await server({ device: true });
-  try {
-    const r = await run(["login", "--browser"], s.origin, {}, { old: { username: "grace" } });
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.config.key, KEY);
-    assert.equal(r.versine, "");
-  } finally { s.close(); }
-});
-
 // `mcp add claude` writes only the active Claude config, `mcp add codex` only CODEX_HOME's.
 const CLAUDE_HOMES = (dir) => {
   fs.mkdirSync(path.join(dir, ".claude"));
@@ -693,34 +604,6 @@ for (const json of [false, true]) {
   });
 }
 
-// A saved key for a known account stays when the sign-in names no account, or one
-// that isn't a username.
-for (const [what, username] of [["no username", undefined], ["a username that isn't one", "not a name!"], ["a username with a control character", "ada\u0007"]]) {
-  test(`a Versine sign-in with ${what} keeps a key saved for a known account`, async () => {
-    const s = await server({ exchange: () => [200, { key: KEY, name: "devbox", ...(username === undefined ? {} : { username }) }] });
-    try {
-      const r = await run(["login", "--json"], s.origin, {}, { old: { username: "grace" } });
-      assert.equal(r.status, 1, r.stderr);
-      const j = JSON.parse(r.stdout);
-      assert.equal(j.error.code, "account_mismatch");
-      assert.equal(j.saved_username, "grace");
-      assert.equal(j.versine_username, null);
-      assert.equal(r.config.key, OLD_KEY);
-      assert.ok(!s.hits.includes("mcp:tools/list"));
-      clean(r);
-    } finally { s.close(); }
-  });
-}
-
-test("a saved key with no username is refreshed by a sign-in that names no account", async () => {
-  const s = await server({ exchange: () => [200, { key: KEY, name: "devbox" }] });
-  try {
-    const r = await run(["login"], s.origin, {}, { old: { username: undefined } });
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.config.key, KEY);
-  } finally { s.close(); }
-});
-
 // `mcp add` replaces only the entry called spacesheep: other connections to spacesheep
 // (a work and a personal one) stay.
 test("mcp add claude keeps other spacesheep connections", async () => {
@@ -752,59 +635,5 @@ test("mcp add codex keeps other spacesheep connections", async () => {
     assert.ok(text.startsWith(others), text);
     assert.equal(text.match(/^\[mcp_servers\.spacesheep\]$/gm).length, 1);
     assert.doesNotMatch(text, /command = "old"/);
-  } finally { s.close(); }
-});
-
-// A spacesheep server Codex's config defines inline can't take a [mcp_servers.spacesheep]
-// table beside it: the file is left as it was, and the add fails.
-for (const inline of ['[mcp_servers]\nspacesheep = { command = "old" }\n', 'mcp_servers.spacesheep = { command = "old" }\n', 'mcp_servers = { other = { command = "x" } }\n']) {
-  test(`mcp add codex with ${JSON.stringify(inline.split("\n")[0])}: fails, and the file is unchanged`, async () => {
-    const s = await server();
-    try {
-      const seed = (dir) => { fs.mkdirSync(path.join(dir, ".codex")); fs.writeFileSync(path.join(dir, ".codex", "config.toml"), inline); };
-      const r = await run(["mcp", "add", "codex"], s.origin, {}, { old: true, seed });
-      assert.equal(r.status, 1, r.stderr);
-      assert.equal(fs.readFileSync(path.join(r.dir, ".codex", "config.toml"), "utf8"), inline);
-      assert.match(r.stderr, /couldn't add spacesheep to Codex .*(inline|left alone)/);
-    } finally { s.close(); }
-  });
-}
-
-// A key read from stdin has no known owner: the username saved for the key it replaces
-// goes, so the account check never takes the new key for the old account.
-for (const [what, args] of [["install --key -", ["install", "--no-skill", "--key", "-"]], ["keys save", ["keys", "save"]]]) {
-  test(`${what}: the replaced key's username isn't kept`, async () => {
-    const s = await server();
-    try {
-      const r = await run(args, s.origin, {}, { old: { username: "grace" }, input: KEY + "\n" });
-      assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.config.key, KEY);
-      assert.equal(r.config.username, undefined);
-      clean(r);
-    } finally { s.close(); }
-  });
-}
-
-test("a config that isn't JSON is never overwritten by a Versine sign-in", async () => {
-  const s = await server();
-  try {
-    const bad = '{"key": "' + OLD_KEY + '", "username": "grace",\n';
-    const r = await run(["login"], s.origin, {}, { seed: (dir) => fs.writeFileSync(path.join(dir, "config.json"), bad) });
-    assert.equal(r.status, 1, r.stderr);
-    assert.equal(fs.readFileSync(path.join(r.dir, "config.json"), "utf8"), bad);
-    assert.match(r.stderr, /isn't a JSON object, so the new key wasn't saved over it/);
-    clean(r);
-  } finally { s.close(); }
-});
-
-test("mcp add codex replaces a spacesheep table written with a quoted path", async () => {
-  const s = await server();
-  try {
-    const seed = (dir) => { fs.mkdirSync(path.join(dir, ".codex")); fs.writeFileSync(path.join(dir, ".codex", "config.toml"), '["mcp_servers".spacesheep]\ncommand = "old"\n'); };
-    const r = await run(["mcp", "add", "codex"], s.origin, {}, { old: true, seed });
-    assert.equal(r.status, 0, r.stderr);
-    const text = fs.readFileSync(path.join(r.dir, ".codex", "config.toml"), "utf8");
-    assert.doesNotMatch(text, /"mcp_servers"|command = "old"/);
-    assert.equal(text.match(/^\[mcp_servers\.spacesheep\]$/gm).length, 1);
   } finally { s.close(); }
 });

@@ -156,17 +156,3 @@ test("install failure after removal never claims nothing was removed", async (t)
     return true;
   });
 });
-
-test("moveTo hooks: CI is never signed in on its own, even with a terminal", async (t) => {
-  sandbox(t);
-  delete process.env.SPACESHEEP_KEY;
-  const tty = [process.stdin.isTTY, process.stdout.isTTY, process.env.CI];
-  process.stdin.isTTY = true; process.stdout.isTTY = true; process.env.CI = "1";
-  t.after(() => {
-    process.stdin.isTTY = tty[0]; process.stdout.isTTY = tty[1];
-    if (tty[2] === undefined) delete process.env.CI; else process.env.CI = tty[2];
-  });
-  const ran = [];
-  await assert.rejects(sp.moveTo("hooks", {}, () => {}, { run: (a) => ran.push(a), dropOwnHooks: NOOP }), (e) => e.code === "EAUTH");
-  assert.equal(ran.length, 0);
-});
