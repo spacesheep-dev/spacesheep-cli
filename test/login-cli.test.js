@@ -43,13 +43,17 @@ export async function idToken({ platform }) {
   process.stderr.write("  versine  Signed in as a***@example.com\\n");
   return { platform: { name: "Spacesheep", domain: platform }, identity: "idn_1", idToken: ${JSON.stringify(ID_TOKEN)} };
 }
-// 0.2.0 has no browserCode (PROD-538); FAKE_VERSINE_BCODE stands in for a release that has
-// it: the code it returns, or "throw".
+// 0.2.0 has neither browserCode nor finishLine (PROD-538); FAKE_VERSINE_BCODE stands in for
+// a release that has them: the code it returns, or "throw". FAKE_VERSINE_NO_FINISHLINE
+// leaves finishLine out.
 export const browserCode = process.env.FAKE_VERSINE_BCODE ? async ({ platform }) => {
   note("browserCode " + platform);
   if (process.env.FAKE_VERSINE_BCODE === "throw") throw new Error("no browser sign-in is waiting");
-  return { code: process.env.FAKE_VERSINE_BCODE, expiresIn: 120 };
+  return { code: process.env.FAKE_VERSINE_BCODE, expiresAt: "2026-12-17T20:02:00Z", platform: { name: "Spacesheep", domain: platform }, identity: "idn_1" };
 } : undefined;
+export const finishLine = process.env.FAKE_VERSINE_BCODE && !process.env.FAKE_VERSINE_NO_FINISHLINE
+  ? (code) => { note("finishLine " + code); return "To finish, enter this code on the sign-in page: " + code; }
+  : undefined;
 `;
 
 let root, cli;
@@ -502,9 +506,19 @@ test("after login, a library with browserCode adds the code that finishes the br
   try {
     const r = await run(["login", "--name", "devbox"], s.origin, { FAKE_VERSINE_BCODE: "WXYZ-2345" });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.versine, /browserCode spacesheep\.dev/);
+    assert.match(r.versine, /browserCode spacesheep\.dev\nfinishLine WXYZ-2345/);
     assert.match(r.stderr, /✓ Signed in as @ada on "devbox"[\s\S]*To finish, enter this code on the sign-in page: WXYZ-2345\n/);
     assert.equal(r.stdout, "");
+    clean(r);
+  } finally { s.close(); }
+});
+
+test("a library with browserCode but no finishLine still prints the same line", async () => {
+  const s = await server();
+  try {
+    const r = await run(["login", "--name", "devbox"], s.origin, { FAKE_VERSINE_BCODE: "K7QM-4PXR", FAKE_VERSINE_NO_FINISHLINE: "1" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /To finish, enter this code on the sign-in page: K7QM-4PXR\n/);
     clean(r);
   } finally { s.close(); }
 });
