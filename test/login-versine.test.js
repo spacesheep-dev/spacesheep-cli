@@ -310,3 +310,57 @@ test("the browser approval's username is checked like Versine's: no key, no secr
     } finally { srv.close(); }
   }
 });
+
+// Another sign-in on this machine can save between the first account check and the
+// save: the check runs again under the config's lock, and the key it saved stays.
+test("signIn: another account saved while the key was being checked is kept", async () => {
+  const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+  const cfg = require("../lib/config");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ss-lock-"));
+  const was = process.env.SPACESHEEP_CONFIG_DIR;
+  process.env.SPACESHEEP_CONFIG_DIR = dir;
+  const OTHER = "ss_" + "o".repeat(48);
+  try {
+    cfg.writeConfig({ key: "ss_" + "a".repeat(48), username: "ada" });
+    const { signIn } = require("../lib/login-versine");
+    const opts = {
+      name: "devbox", env: {},
+      login: { agentClient: () => null, deviceLogin: async () => { throw new Error("no browser"); } },
+      versineLogin: async () => ({ key: KEY, username: "ada", name: "devbox", newAccount: false }),
+      // While this key is checked, another login saves @grace.
+      check: async () => { cfg.writeConfig({ key: OTHER, username: "grace" }); return 3; },
+      origins: { mcp: ORIGIN, app: ORIGIN },
+    };
+    await assert.rejects(signIn(() => {}, opts), (e) => e.code === "EOTHERACCOUNT" && e.saved === "grace" && e.signedIn === "ada");
+    assert.deepStrictEqual(cfg.readConfig(), { key: OTHER, username: "grace" });
+    assert.ok(!fs.existsSync(`${cfg.configPath()}.lock`), "the lock was left behind");
+    // The same account, saved meanwhile, is refreshed.
+    cfg.writeConfig({ key: "ss_" + "a".repeat(48), username: "ada" });
+    opts.check = async () => { cfg.writeConfig({ key: OTHER, username: "ADA" }); return 3; };
+    await signIn(() => {}, opts);
+    assert.strictEqual(cfg.readConfig().key, KEY);
+  } finally {
+    if (was === undefined) delete process.env.SPACESHEEP_CONFIG_DIR; else process.env.SPACESHEEP_CONFIG_DIR = was;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("withLock: one holder at a time, and a lock left by a crash is taken over", () => {
+  const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+  const cfg = require("../lib/config");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ss-lock-"));
+  const was = process.env.SPACESHEEP_CONFIG_DIR;
+  process.env.SPACESHEEP_CONFIG_DIR = dir;
+  try {
+    const lock = `${cfg.configPath()}.lock`;
+    fs.mkdirSync(lock);
+    assert.throws(() => cfg.withLock(() => 1, { waitMs: 100 }), (e) => e.code === "ELOCKED");
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(lock, old, old);
+    assert.strictEqual(cfg.withLock(() => 2), 2);
+    assert.ok(!fs.existsSync(lock));
+  } finally {
+    if (was === undefined) delete process.env.SPACESHEEP_CONFIG_DIR; else process.env.SPACESHEEP_CONFIG_DIR = was;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

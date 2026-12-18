@@ -690,3 +690,31 @@ for (const json of [false, true]) {
     } finally { s.close(); }
   });
 }
+
+// A saved key for a known account stays when the sign-in names no account, or one
+// that isn't a username.
+for (const [what, username] of [["no username", undefined], ["a username that isn't one", "not a name!"], ["a username with a control character", "ada\u0007"]]) {
+  test(`a Versine sign-in with ${what} keeps a key saved for a known account`, async () => {
+    const s = await server({ exchange: () => [200, { key: KEY, name: "devbox", ...(username === undefined ? {} : { username }) }] });
+    try {
+      const r = await run(["login", "--json"], s.origin, {}, { old: { username: "grace" } });
+      assert.equal(r.status, 1, r.stderr);
+      const j = JSON.parse(r.stdout);
+      assert.equal(j.error.code, "account_mismatch");
+      assert.equal(j.saved_username, "grace");
+      assert.equal(j.versine_username, null);
+      assert.equal(r.config.key, OLD_KEY);
+      assert.ok(!s.hits.includes("mcp:tools/list"));
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+test("a saved key with no username is refreshed by a sign-in that names no account", async () => {
+  const s = await server({ exchange: () => [200, { key: KEY, name: "devbox" }] });
+  try {
+    const r = await run(["login"], s.origin, {}, { old: { username: undefined } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.config.key, KEY);
+  } finally { s.close(); }
+});
