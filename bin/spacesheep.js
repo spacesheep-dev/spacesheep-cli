@@ -62,7 +62,9 @@ const HELP = `
 
   Usage
     spacesheep login                       sign in (stores a key in ~/.config/spacesheep). Signs in with no
-                                           browser when it can; otherwise prints a link to approve
+                                           browser when it can; otherwise prints a link to approve.
+                                           Keeps a key saved for another account (logout first to switch)
+    spacesheep login --browser             skip the no-browser sign-in: print a link to approve instead
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
                                            (no browser: you approved it by copying it while signed in)
     spacesheep login --github              sign in with no browser, as the GitHub account this machine's token
@@ -237,7 +239,7 @@ function parse(argv) {
  *  `label` on the new call. */
 const spaceLine = (s) => `${(s.emoji || "·").padEnd(2)} ${(s.title || "(untitled)").slice(0, 40).padEnd(42)} ${(s.visibility || "").padEnd(10)} ${s.url || s.id}`;
 const versionLine = (v) => `${(v.sha || v.id || "").slice(0, 12).padEnd(13)} ${(v.created_at || "").slice(0, 16).padEnd(17)} ${v.version_name || v.name || v.label || ""}`;
-const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login", "--quiet", "--github"]);
+const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login", "--quiet", "--github", "--browser"]);
 const camel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 /** --scope as the server names it: stream(s) → "stream", session(s)/ingest → "ingest", full/none → undefined. */
 function keyScope(v) {
@@ -313,8 +315,21 @@ const commands = {
     // Plain `login`: Versine first, for a person at a terminal as much as an agent, then
     // the browser (lib/login-versine.js). --github that didn't work goes straight to the
     // browser: it asked for GitHub, not Versine.
+    // --browser skips Versine for the browser sign-in, as --github that didn't work does.
     if (!scope) {
-      const got = await signIn(log, { name: opts.name, versine: !opts.github });
+      let got;
+      try {
+        got = await signIn(log, { name: opts.name, versine: !opts.github && !opts.browser });
+      } catch (e) {
+        // Another account's key is saved: it stays, and the error says how to switch.
+        if (e.code !== "EOTHERACCOUNT") throw e;
+        if (opts.json) {
+          out({ ok: false, error: { code: "account_mismatch", message: e.message, hint: e.hint }, saved_username: e.saved, versine_username: e.signedIn });
+          process.exitCode = 1;
+          return;
+        }
+        throw Object.assign(new Error(`${e.message}.\n  ${e.hint}`), { code: e.code });
+      }
       if (got.via === "versine") {
         if (got.newAccount) log(`\n  Created your spacesheep account.`);
         log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""} on "${got.machine}". Key saved to ${cfg.configPath()}`);
@@ -323,9 +338,12 @@ const commands = {
         log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""}. Key saved to ${cfg.configPath()}\n`);
       }
       // The code that finishes a sign-in started in a browser, in the library's own
-      // words (lib/login-versine.js browserCode; @versine/cli 0.3.0 and newer).
-      const finish = await browserCode({ log });
+      // words (lib/login-versine.js browserCode; @versine/cli 0.3.0 and newer). Only
+      // right after Versine signed this run in: after the browser sign-in (Versine
+      // couldn't, --browser, --github that fell back) there is no Versine sign-in to finish.
+      const finish = got.via === "versine" ? await browserCode({ log }) : null;
       if (finish) log(`  ${finish.line}\n`);
+      if (opts.json) out({ ok: true, via: got.via, username: got.username || null, machine: got.machine || null, new_account: !!got.newAccount, browser_code: finish ? finish.code : null });
       return;
     }
     // A streams-only key can't open the tools by design, so it isn't checked there.

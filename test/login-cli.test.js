@@ -67,9 +67,10 @@ const WORD = "ssg_" + "0123456789abcdef".repeat(2);
  * The app, the MCP, GitHub's gist calls and the browser sign-in's start, on one local
  * port. `mcp`: "ok" (KEY and OLD_KEY open it), "500", "drop" (the socket closes), or
  * "empty" (tools/list gets a 200 that is no JSON-RPC answer). `device`: the browser
- * sign-in is approved at once with `issued`, instead of refused.
+ * sign-in is approved at once with `issued`, instead of refused. `github: "off"`: the
+ * GitHub sign-in isn't switched on (404), so --github falls back to the browser.
  */
-async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = false } = {}) {
+async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = false, github = "on" } = {}) {
   const hits = [];
   const srv = http.createServer((req, res) => {
     let b = "";
@@ -80,7 +81,7 @@ async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = fa
       if (req.url === "/api/cli/versine/exchange") { const [st, body, type] = exchange(); if (type) { res.writeHead(st, { "Content-Type": type }); return res.end(body); } return send(st, body); }
       if (req.url === "/api/account/keys/connect") return send(200, { key: issued, username: "ada" });
       if (req.url === "/api/cli/redeem") return send(200, { key: issued, username: "ada", name: "devbox" });
-      if (req.url === "/api/cli/github/start") return send(200, { word: WORD, file: "spacesheep-sign-in.txt" });
+      if (req.url === "/api/cli/github/start") return github === "off" ? send(404, { error: "not found" }) : send(200, { word: WORD, file: "spacesheep-sign-in.txt" });
       if (req.url === "/api/cli/github/finish") return send(200, { key: issued, username: "gh-1", name: "devbox", github: "octo", new_account: false });
       if (req.url === "/gists") return send(201, { id: "a".repeat(32) });
       if (req.url.startsWith("/gists/")) { res.writeHead(204); return res.end(); }
@@ -111,17 +112,19 @@ async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = fa
 
 /**
  * Runs `spacesheep <args>` from the copy, with its own config dir. `old`: a config
- * already there (true: a working key). `originsIn: "config"` puts the origins in that
+ * already there (true: a working key for @ada, the account Versine signs in as).
+ * `env` may be a function of that dir, for variables that name a folder in it. `originsIn: "config"` puts the origins in that
  * config instead of the environment. GitHub's API is sent to the local server by a
  * preload, since the CLI's GitHub address is a constant.
  */
 function run(args, origin, env = {}, { old, originsIn = "env", seed } = {}) {
   const dir = fs.mkdtempSync(path.join(root, "cfg-"));
   if (seed) seed(dir);
+  if (typeof env === "function") env = env(dir);
   const log = path.join(dir, "versine.log");
   const preload = path.join(dir, "github.js");
   fs.writeFileSync(preload, `const f = globalThis.fetch; globalThis.fetch = (u, i) => f(String(u).replace("https://api.github.com", ${JSON.stringify(origin)}), i);`);
-  const start = old ? { key: OLD_KEY, username: "old", ...(old === true ? {} : old) } : {};
+  const start = old ? { key: OLD_KEY, username: "ada", ...(old === true ? {} : old) } : {};
   if (originsIn === "config") Object.assign(start, { origin, appOrigin: origin });
   if (old || originsIn === "config") fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(start));
   const childEnv = {
@@ -223,6 +226,7 @@ for (const [what, args, env] of [
   ["--github", ["login", "--github"], { GH_TOKEN: "gho_" + "t".repeat(36) }],
   ["--code", ["login", "--code", "ssc_" + "0".repeat(32)], {}],
   ["--scope stream", ["login", "--scope", "stream"], {}],
+  ["--browser", ["login", "--browser"], {}],
 ]) {
   test(`${what} never calls Versine`, async () => {
     const s = await server();
@@ -518,5 +522,108 @@ test("mcp add names only codex or claude", async () => {
       assert.match(r.stderr, /usage: spacesheep mcp add codex \| claude/);
     }
     assert.deepEqual(s.hits.filter((h) => h !== "/v1/doors.json"), []);
+  } finally { s.close(); }
+});
+
+// The browser code finishes a Versine sign-in, so it is asked for only right after one.
+test("a Versine sign-in prints the browser code", async () => {
+  const s = await server();
+  try {
+    const r = await run(["login"], s.origin, { FAKE_VERSINE_BCODE: "WXYZ-2345" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.versine, /browserCode/);
+    assert.match(r.stderr, /To finish, enter this code on the sign-in page: WXYZ-2345/);
+    clean(r);
+  } finally { s.close(); }
+});
+
+for (const [why, args, env, opts] of [
+  ["Versine can't prove who this is, so the browser signs in", ["login"], { FAKE_VERSINE: "proof" }, {}],
+  ["--github didn't work, so the browser signs in", ["login", "--github"], { GH_TOKEN: "gho_" + "t".repeat(36) }, { github: "off" }],
+  ["--browser", ["login", "--browser"], {}, {}],
+]) {
+  test(`${why}: no browser code is asked for or printed`, async () => {
+    const s = await server({ device: true, ...opts });
+    try {
+      const r = await run(args, s.origin, { ...env, FAKE_VERSINE_BCODE: "WXYZ-2345" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(s.hits.includes("/cli/start"), "the browser sign-in didn't run");
+      assert.equal(r.config.key, KEY);
+      assert.doesNotMatch(r.versine, /browserCode/);
+      assert.doesNotMatch(r.stderr, /To finish|WXYZ-2345/);
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+test("--browser never calls Versine and signs in through the browser", async () => {
+  const s = await server({ device: true });
+  try {
+    const r = await run(["login", "--browser"], s.origin);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.versine, "");
+    assert.ok(!s.hits.includes("/api/cli/versine/exchange"));
+    assert.ok(s.hits.includes("/cli/start"));
+    assert.equal(r.config.key, KEY);
+  } finally { s.close(); }
+});
+
+// A key saved for one account is never swapped for another's by a Versine sign-in.
+test("a key saved for another account is kept, and login says how to switch", async () => {
+  const s = await server();
+  try {
+    const r = await run(["login"], s.origin, { FAKE_VERSINE_BCODE: "WXYZ-2345" }, { old: { username: "grace" } });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.config.key, OLD_KEY);
+    assert.equal(r.config.username, "grace");
+    assert.match(r.stderr, /already signed in to spacesheep as @grace, and Versine signed in as @ada/);
+    assert.match(r.stderr, /run `spacesheep logout`, then `spacesheep login`/);
+    // Never checked, never saved, and no code for a sign-in that wasn't kept.
+    assert.ok(!s.hits.includes("mcp:tools/list"));
+    assert.doesNotMatch(r.stderr, /To finish/);
+    assert.ok(!s.hits.includes("/cli/start"));
+    clean(r);
+  } finally { s.close(); }
+});
+
+test("--json: another account's saved key is a stable error code", async () => {
+  const s = await server();
+  try {
+    const r = await run(["login", "--json"], s.origin, {}, { old: { username: "grace" } });
+    assert.equal(r.status, 1, r.stderr);
+    const j = JSON.parse(r.stdout);
+    assert.equal(j.ok, false);
+    assert.equal(j.error.code, "account_mismatch");
+    assert.equal(j.saved_username, "grace");
+    assert.equal(j.versine_username, "ada");
+    assert.equal(r.config.key, OLD_KEY);
+    clean(r);
+  } finally { s.close(); }
+});
+
+for (const [what, old] of [["the same account", { username: "ada" }], ["the same account, spelled in another case", { username: "Ada" }], ["a saved key with no username", { username: undefined }]]) {
+  test(`${what}: the saved key is refreshed`, async () => {
+    const s = await server();
+    try {
+      const r = await run(["login", "--json"], s.origin, { FAKE_VERSINE_BCODE: "WXYZ-2345" }, { old });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.config.key, KEY);
+      assert.equal(r.config.username, "ada");
+      const j = JSON.parse(r.stdout);
+      assert.equal(j.ok, true);
+      assert.equal(j.via, "versine");
+      assert.equal(j.browser_code, "WXYZ-2345");
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+test("--browser signs in over a key saved for another account", async () => {
+  const s = await server({ device: true });
+  try {
+    const r = await run(["login", "--browser"], s.origin, {}, { old: { username: "grace" } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.config.key, KEY);
+    assert.equal(r.versine, "");
   } finally { s.close(); }
 });
