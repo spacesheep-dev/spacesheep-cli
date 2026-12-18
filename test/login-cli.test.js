@@ -718,3 +718,52 @@ test("a saved key with no username is refreshed by a sign-in that names no accou
     assert.equal(r.config.key, KEY);
   } finally { s.close(); }
 });
+
+// `mcp add` replaces only the entry called spacesheep: other connections to spacesheep
+// (a work and a personal one) stay.
+test("mcp add claude keeps other spacesheep connections", async () => {
+  const s = await server();
+  try {
+    const work = { type: "http", url: "https://mcp.spacesheep.dev/mcp", headers: { Authorization: "Bearer ${WORK}" } };
+    const personal = { command: "node", args: ["/opt/spacesheep/bin/spacesheep.js", "mcp"] };
+    const seed = (dir) => {
+      fs.mkdirSync(path.join(dir, ".claude"));
+      fs.writeFileSync(path.join(dir, ".claude.json"), JSON.stringify({ mcpServers: { "spacesheep-work": work, "spacesheep-personal": personal, spacesheep: { type: "http", url: "https://old.example/mcp" } } }));
+    };
+    const r = await run(["mcp", "add", "claude"], s.origin, {}, { old: true, seed });
+    assert.equal(r.status, 0, r.stderr);
+    const j = JSON.parse(fs.readFileSync(path.join(r.dir, ".claude.json"), "utf8"));
+    assert.deepEqual(j.mcpServers["spacesheep-work"], work);
+    assert.deepEqual(j.mcpServers["spacesheep-personal"], personal);
+    assert.match(j.mcpServers.spacesheep.headersHelper, / mcp headers$/);
+  } finally { s.close(); }
+});
+
+test("mcp add codex keeps other spacesheep connections", async () => {
+  const s = await server();
+  try {
+    const others = '[mcp_servers.spacesheep-work]\nurl = "https://mcp.spacesheep.dev/mcp"\n\n[mcp_servers.spacesheep-personal]\ncommand = "node"\nargs = ["/opt/spacesheep/bin/spacesheep.js", "mcp"]\n';
+    const seed = (dir) => { fs.mkdirSync(path.join(dir, ".codex")); fs.writeFileSync(path.join(dir, ".codex", "config.toml"), others + '\n[mcp_servers.spacesheep]\ncommand = "old"\n'); };
+    const r = await run(["mcp", "add", "codex"], s.origin, {}, { old: true, seed });
+    assert.equal(r.status, 0, r.stderr);
+    const text = fs.readFileSync(path.join(r.dir, ".codex", "config.toml"), "utf8");
+    assert.ok(text.startsWith(others), text);
+    assert.equal(text.match(/^\[mcp_servers\.spacesheep\]$/gm).length, 1);
+    assert.doesNotMatch(text, /command = "old"/);
+  } finally { s.close(); }
+});
+
+// A spacesheep server Codex's config defines inline can't take a [mcp_servers.spacesheep]
+// table beside it: the file is left as it was, and the add fails.
+for (const inline of ['[mcp_servers]\nspacesheep = { command = "old" }\n', 'mcp_servers.spacesheep = { command = "old" }\n', 'mcp_servers = { other = { command = "x" } }\n']) {
+  test(`mcp add codex with ${JSON.stringify(inline.split("\n")[0])}: fails, and the file is unchanged`, async () => {
+    const s = await server();
+    try {
+      const seed = (dir) => { fs.mkdirSync(path.join(dir, ".codex")); fs.writeFileSync(path.join(dir, ".codex", "config.toml"), inline); };
+      const r = await run(["mcp", "add", "codex"], s.origin, {}, { old: true, seed });
+      assert.equal(r.status, 1, r.stderr);
+      assert.equal(fs.readFileSync(path.join(r.dir, ".codex", "config.toml"), "utf8"), inline);
+      assert.match(r.stderr, /couldn't add spacesheep to Codex .*(inline|left alone)/);
+    } finally { s.close(); }
+  });
+}

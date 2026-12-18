@@ -379,3 +379,18 @@ test("mcp headers prints only the header JSON", () => {
   assert.deepStrictEqual(JSON.parse(run({ SPACESHEEP_CONFIG_DIR: cfgDir })), { Authorization: "Bearer ss_abc" });
   assert.deepStrictEqual(JSON.parse(run({ SPACESHEEP_CONFIG_DIR: path.join(cfgDir, "none") })), {});
 });
+
+test("install leaves a config.toml that defines spacesheep inline as it was", () => {
+  const home = tmpHome();
+  fs.mkdirSync(path.join(home, ".codex"));
+  const file = path.join(home, ".codex", "config.toml");
+  const text = '[mcp_servers]\nspacesheep = { command = "old" }\n';
+  fs.writeFileSync(file, text);
+  const r = H.install(byId(home, "codex"), ARGV);
+  assert.strictEqual(r.action, "skipped");
+  assert.match(r.error, /inline/);
+  assert.strictEqual(fs.readFileSync(file, "utf8"), text);
+  // A table that is a server's own settings is not a second definition.
+  assert.strictEqual(H.tomlProblem('[mcp_servers.spacesheep]\ncommand = "x"\n[mcp_servers.spacesheep.env]\nA = "1"\n'), null);
+  assert.match(H.tomlProblem('[mcp_servers.spacesheep]\ncommand = "x"\n[mcp_servers."spacesheep"]\ncommand = "y"\n'), /twice/);
+});
