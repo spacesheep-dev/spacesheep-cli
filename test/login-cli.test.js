@@ -83,6 +83,7 @@ async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = fa
       if (req.url === "/api/cli/redeem") return send(200, { key: issued, username: "ada", name: "devbox" });
       if (req.url === "/api/cli/github/start") return github === "off" ? send(404, { error: "not found" }) : send(200, { word: WORD, file: "spacesheep-sign-in.txt" });
       if (req.url === "/api/cli/github/finish") return send(200, { key: issued, username: "gh-1", name: "devbox", github: "octo", new_account: false });
+      if (req.url === "/api/streams") return send(200, []);
       if (req.url === "/gists") return send(201, { id: "a".repeat(32) });
       if (req.url.startsWith("/gists/")) { res.writeHead(204); return res.end(); }
       if (req.url === "/mcp") {
@@ -117,7 +118,7 @@ async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = fa
  * config instead of the environment. GitHub's API is sent to the local server by a
  * preload, since the CLI's GitHub address is a constant.
  */
-function run(args, origin, env = {}, { old, originsIn = "env", seed } = {}) {
+function run(args, origin, env = {}, { old, originsIn = "env", seed, input } = {}) {
   const dir = fs.mkdtempSync(path.join(root, "cfg-"));
   if (seed) seed(dir);
   if (typeof env === "function") env = env(dir);
@@ -133,7 +134,8 @@ function run(args, origin, env = {}, { old, originsIn = "env", seed } = {}) {
   };
   for (const k of ["CI", "GITHUB_ACTIONS"]) if (!(k in env)) delete childEnv[k];
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [path.join(cli, "bin", "spacesheep.js"), ...args], { env: childEnv, cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [path.join(cli, "bin", "spacesheep.js"), ...args], { env: childEnv, cwd: dir, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    if (input !== undefined) child.stdin.end(input);
     let stdout = "", stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
     child.stderr.on("data", (d) => (stderr += d));
@@ -767,3 +769,42 @@ for (const inline of ['[mcp_servers]\nspacesheep = { command = "old" }\n', 'mcp_
     } finally { s.close(); }
   });
 }
+
+// A key read from stdin has no known owner: the username saved for the key it replaces
+// goes, so the account check never takes the new key for the old account.
+for (const [what, args] of [["install --key -", ["install", "--no-skill", "--key", "-"]], ["keys save", ["keys", "save"]]]) {
+  test(`${what}: the replaced key's username isn't kept`, async () => {
+    const s = await server();
+    try {
+      const r = await run(args, s.origin, {}, { old: { username: "grace" }, input: KEY + "\n" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.config.key, KEY);
+      assert.equal(r.config.username, undefined);
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+test("a config that isn't JSON is never overwritten by a Versine sign-in", async () => {
+  const s = await server();
+  try {
+    const bad = '{"key": "' + OLD_KEY + '", "username": "grace",\n';
+    const r = await run(["login"], s.origin, {}, { seed: (dir) => fs.writeFileSync(path.join(dir, "config.json"), bad) });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(fs.readFileSync(path.join(r.dir, "config.json"), "utf8"), bad);
+    assert.match(r.stderr, /isn't a JSON object, so the new key wasn't saved over it/);
+    clean(r);
+  } finally { s.close(); }
+});
+
+test("mcp add codex replaces a spacesheep table written with a quoted path", async () => {
+  const s = await server();
+  try {
+    const seed = (dir) => { fs.mkdirSync(path.join(dir, ".codex")); fs.writeFileSync(path.join(dir, ".codex", "config.toml"), '["mcp_servers".spacesheep]\ncommand = "old"\n'); };
+    const r = await run(["mcp", "add", "codex"], s.origin, {}, { old: true, seed });
+    assert.equal(r.status, 0, r.stderr);
+    const text = fs.readFileSync(path.join(r.dir, ".codex", "config.toml"), "utf8");
+    assert.doesNotMatch(text, /"mcp_servers"|command = "old"/);
+    assert.equal(text.match(/^\[mcp_servers\.spacesheep\]$/gm).length, 1);
+  } finally { s.close(); }
+});

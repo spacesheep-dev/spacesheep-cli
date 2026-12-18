@@ -523,7 +523,8 @@ const commands = {
       const raw = cfg.cleanKey(opts._[1] || (await readStdin()));
       if (!raw.startsWith("ss_")) throw new Error("usage: … | spacesheep keys save   (reads an ss_ key from stdin)");
       await require("../lib/stream").checkKey(cfg, raw);
-      cfg.writeConfig({ ...cfg.readConfig(), key: raw, machine: opts.name || os.hostname().split(".")[0], origin: process.env.SPACESHEEP_ORIGIN || undefined, appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined });
+      // A key of unknown owner: the username saved for the one it replaces goes with it.
+      cfg.writeConfig({ ...cfg.readConfig(), key: raw, username: undefined, machine: opts.name || os.hostname().split(".")[0], origin: process.env.SPACESHEEP_ORIGIN || undefined, appOrigin: process.env.SPACESHEEP_APP_ORIGIN || undefined });
       log(`  ✓ Key saved to ${cfg.configPath()}`);
       return;
     }

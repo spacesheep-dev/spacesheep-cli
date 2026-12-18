@@ -364,3 +364,33 @@ test("withLock: one holder at a time, and a lock left by a crash is taken over",
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("signIn: a config that can't be read as JSON is refused, not overwritten", async () => {
+  const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+  const cfg = require("../lib/config");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ss-strict-"));
+  const was = process.env.SPACESHEEP_CONFIG_DIR;
+  process.env.SPACESHEEP_CONFIG_DIR = dir;
+  try {
+    const { signIn } = require("../lib/login-versine");
+    const opts = {
+      name: "devbox", env: {},
+      login: { agentClient: () => null, deviceLogin: async () => { throw new Error("no browser"); } },
+      versineLogin: async () => ({ key: KEY, username: "ada", name: "devbox", newAccount: false }),
+      check: async () => 3,
+      origins: { mcp: ORIGIN, app: ORIGIN },
+    };
+    for (const bad of ["{ not json", "[]", "null"]) {
+      fs.writeFileSync(cfg.configPath(), bad);
+      await assert.rejects(signIn(() => {}, opts), (e) => e.code === "ECONFIG" && !e.message.includes(KEY));
+      assert.strictEqual(fs.readFileSync(cfg.configPath(), "utf8"), bad);
+    }
+    // No file at all is no account: the key is saved.
+    fs.rmSync(cfg.configPath());
+    await signIn(() => {}, opts);
+    assert.strictEqual(cfg.readConfig().key, KEY);
+  } finally {
+    if (was === undefined) delete process.env.SPACESHEEP_CONFIG_DIR; else process.env.SPACESHEEP_CONFIG_DIR = was;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
