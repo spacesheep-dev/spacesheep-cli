@@ -174,7 +174,13 @@ test("the exchange never follows a redirect", async () => {
 
 test("an exchange that never answers ends in ENET, not a wait", async () => {
   const w = world();
-  const stall = (url, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+  // A real stalled request holds its socket open, which keeps Node running until the
+  // deadline fires; AbortSignal.timeout's own timer doesn't (it is unref'd), so the
+  // stand-in holds the loop the way the socket would, until the abort.
+  const stall = (url, init) => new Promise((_, reject) => {
+    const socket = setInterval(() => {}, 1000);
+    init.signal.addEventListener("abort", () => { clearInterval(socket); reject(init.signal.reason); });
+  });
   await assert.rejects(w.run({ fetch: stall, timeoutMs: 50 }), (e) => e.code === "ENET" && /no answer/.test(e.message));
 });
 
