@@ -235,7 +235,6 @@ for (const [what, args, env] of [
   ["--github", ["login", "--github"], { GH_TOKEN: "gho_" + "t".repeat(36) }],
   ["--code", ["login", "--code", "ssc_" + "0".repeat(32)], {}],
   ["--scope stream", ["login", "--scope", "stream"], {}],
-  ["--browser", ["login", "--browser"], {}],
 ]) {
   test(`${what} never calls Versine`, async () => {
     const s = await server();
@@ -520,7 +519,6 @@ test("a Versine sign-in prints the browser code", async () => {
 for (const [why, args, env, opts] of [
   ["Versine can't prove who this is, so the browser signs in", ["login"], { FAKE_VERSINE: "proof" }, {}],
   ["--github didn't work, so the browser signs in", ["login", "--github"], { GH_TOKEN: "gho_" + "t".repeat(36) }, { github: "off" }],
-  ["--browser", ["login", "--browser"], {}, {}],
 ]) {
   test(`${why}: no browser code is asked for or printed`, async () => {
     const s = await server({ device: true, ...opts });
@@ -535,18 +533,6 @@ for (const [why, args, env, opts] of [
     } finally { s.close(); }
   });
 }
-
-test("--browser never calls Versine and signs in through the browser", async () => {
-  const s = await server({ device: true });
-  try {
-    const r = await run(["login", "--browser"], s.origin);
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.versine, "");
-    assert.ok(!s.hits.includes("/api/cli/versine/exchange"));
-    assert.ok(s.hits.includes("/cli/start"));
-    assert.equal(r.config.key, KEY);
-  } finally { s.close(); }
-});
 
 // `mcp add claude` writes only the active Claude config, `mcp add codex` only CODEX_HOME's.
 const CLAUDE_HOMES = (dir) => {

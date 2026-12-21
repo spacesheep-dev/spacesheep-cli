@@ -63,7 +63,6 @@ const HELP = `
   Usage
     spacesheep login                       sign in (stores a key in ~/.config/spacesheep). Signs in with no
                                            browser when it can; otherwise prints a link to approve.
-    spacesheep login --browser             skip the no-browser sign-in: print a link to approve instead
     spacesheep login --email a@b.c         where Versine emails a sign-in code when nothing on this machine proves who you are
     spacesheep login --code <code>         finish with the code from that email
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
@@ -240,7 +239,7 @@ function parse(argv) {
  *  `label` on the new call. */
 const spaceLine = (s) => `${(s.emoji || "·").padEnd(2)} ${(s.title || "(untitled)").slice(0, 40).padEnd(42)} ${(s.visibility || "").padEnd(10)} ${s.url || s.id}`;
 const versionLine = (v) => `${(v.sha || v.id || "").slice(0, 12).padEnd(13)} ${(v.created_at || "").slice(0, 16).padEnd(17)} ${v.version_name || v.name || v.label || ""}`;
-const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login", "--quiet", "--github", "--browser"]);
+const FLAGS = new Set(["--camera", "--screen", "--test", "--beta", "--system", "--load-test", "--service", "--remove-service", "--new", "--replace", "--no-manifest", "--no-team", "--claude", "--codex", "--antigravity", "--no-memory", "--codex-chain", "--once", "--no-service", "--dry-run", "--no-skill", "--no-login", "--quiet", "--github"]);
 const camel = (s) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 /** --scope as the server names it: stream(s) → "stream", session(s)/ingest → "ingest", full/none → undefined. */
 function keyScope(v) {
@@ -318,14 +317,14 @@ const commands = {
     // `--scope stream`: a key that can only push to your streams — the kind to leave on a lab box.
     const scope = opts.scope === "stream" || opts.scope === "streams" ? "stream" : undefined;
     if (opts.scope && !scope) throw new Error(`--scope takes "stream" (a streams-only key); without it the key is a full one`);
-    // Plain `login`: Versine first, then the browser (lib/login-versine.js). --browser,
-    // and --github that didn't work, go straight to the browser.
+    // Plain `login`: Versine first, then the browser (lib/login-versine.js). --github
+    // that didn't work goes straight to the browser.
     if (!scope) {
       // `--email a@b.c` / `--code 123456`: where Versine emails a code, and that code.
       const versineOpts = { email: (opts.emails || [])[0], code: opts.code !== undefined ? String(opts.code).trim() : undefined };
       let got;
       try {
-        got = await signIn(log, { name: opts.name, versine: !opts.github && !opts.browser, versineOpts });
+        got = await signIn(log, { name: opts.name, versine: !opts.github, versineOpts });
       } catch (e) {
         if (e.code !== "EEMAILSENT") throw e;
         // Waiting on the inbox, not a failure to retry: one line, and exit 2.
@@ -344,7 +343,7 @@ const commands = {
       // The code that finishes a sign-in started in a browser, in the library's own
       // words (lib/login-versine.js browserCode; @versine/cli 0.3.0 and newer). Only
       // right after Versine signed this run in: after the browser sign-in (Versine
-      // couldn't, --browser, --github that fell back) there is no Versine sign-in to finish.
+      // couldn't, or --github that fell back) there is no Versine sign-in to finish.
       const finish = got.via === "versine" ? await browserCode({ log }) : null;
       if (finish) log(`  ${finish.line}\n`);
       if (opts.json) out({ ok: true, via: got.via, username: got.username || null, machine: got.machine || null, new_account: !!got.newAccount, browser_code: finish ? finish.code : null });
