@@ -7,15 +7,20 @@
 // refusal, the network) stops.
 const test = require("node:test");
 const assert = require("node:assert");
-const { browserCode, emailSentLine, versineLogin, keepKey, sanitize, DEFAULT_PLATFORM, FALLBACK } = require("../lib/login-versine");
+const { emailSentLine, versineLogin, versineOn, target, keepKey, sanitize, DEFAULT_PLATFORM, VERSINE_ISSUER, FALLBACK } = require("../lib/login-versine");
 
-const ORIGIN = "https://spacesheep.test";
+const ORIGIN = "https://spacesheep.dev";
 const ID_TOKEN = "eyJhbGciOiJFUzI1NiJ9." + "p".repeat(80) + "." + "s".repeat(86);
 const KEY = "ss_" + "k".repeat(48);
+const WELL_KNOWN = `${ORIGIN}/.well-known/versine`;
+// What spacesheep says when it takes Versine sign-ins: its client and Versine's issuer.
+const ON = () => reply(200, { client: "cln_0123456789abcdefghijklmnop", issuer: VERSINE_ISSUER });
+// For the tests about something else: spacesheep takes Versine sign-ins.
+const on = async () => true;
 
 /** A stand-in Versine and a stand-in fetch, each recording what it was given. */
 function world(over = {}) {
-  const seen = { asked: [], network: 0, sent: [], logged: [] };
+  const seen = { asked: [], network: 0, sent: [], logged: [], loaded: 0, wellKnown: [] };
   const versine = {
     configureNetwork() { seen.network++; },
     async idToken(args) {
@@ -25,12 +30,17 @@ function world(over = {}) {
     },
   };
   const fetch = async (url, init) => {
+    if (String(url).endsWith("/.well-known/versine")) {
+      seen.wellKnown.push({ url, init });
+      return (over.wellKnown || ON)();
+    }
     seen.sent.push({ url, init, body: JSON.parse(init.body) });
     if (over.exchange) return over.exchange();
     return reply(200, { key: KEY, username: "ada", name: JSON.parse(init.body).name, key_prefix: "ss_kkkk", new_account: true });
   };
   const log = (...a) => seen.logged.push(a.join(" "));
-  const run = (opts = {}) => versineLogin(ORIGIN, "devbox", log, "claude-code", { versine, fetch, env: {}, ...opts });
+  const load = async () => { seen.loaded++; return versine; };
+  const run = (opts = {}) => versineLogin(ORIGIN, "devbox", log, "claude-code", { load, fetch, env: {}, ...opts });
   return { seen, run };
 }
 function reply(status, body, type = "application/json") {
@@ -49,7 +59,8 @@ test("signs up: the token is traded for a key, and only the exchange sees it", a
   const got = await w.run();
   assert.deepEqual(got, { key: KEY, username: "ada", name: "devbox", newAccount: true });
   assert.equal(w.seen.network, 1);
-  assert.deepEqual(w.seen.asked, [{ platform: DEFAULT_PLATFORM }]);
+  assert.deepEqual(w.seen.asked, [{ platform: DEFAULT_PLATFORM, server: VERSINE_ISSUER }]);
+  assert.deepEqual(w.seen.wellKnown.map((h) => h.url), [WELL_KNOWN]);
   assert.equal(w.seen.sent.length, 1);
   assert.equal(w.seen.sent[0].url, `${ORIGIN}/api/cli/versine/exchange`);
   assert.equal(w.seen.sent[0].init.method, "POST");
@@ -64,12 +75,126 @@ test("signs in to an existing account: newAccount is false", async () => {
   assert.equal(got.name, "devbox-2");
 });
 
-test("the platform is spacesheep.dev, SPACESHEEP_VERSINE_PLATFORM, or the option", async () => {
+test("the platform is spacesheep.dev against a real deployment, whatever the environment says, or the option", async () => {
   assert.equal(DEFAULT_PLATFORM, "spacesheep.dev");
   const w = world();
-  await w.run({ env: { SPACESHEEP_VERSINE_PLATFORM: "staging.spacesheep.dev" } });
+  await w.run({ env: { SPACESHEEP_VERSINE_PLATFORM: "staging.spacesheep.dev", VERSINE_URL: "https://versine.evil.test" } });
   await w.run({ env: { SPACESHEEP_VERSINE_PLATFORM: "staging.spacesheep.dev" }, platform: "localhost:8787" });
-  assert.deepEqual(w.seen.asked.map((a) => a.platform), ["staging.spacesheep.dev", "localhost:8787"]);
+  assert.deepEqual(w.seen.asked, [
+    { platform: "spacesheep.dev", server: VERSINE_ISSUER },
+    { platform: "localhost:8787", server: VERSINE_ISSUER },
+  ]);
+});
+
+test("a server on the internet ignores SPACESHEEP_VERSINE_PLATFORM and VERSINE_URL", () => {
+  const env = { SPACESHEEP_VERSINE_PLATFORM: "evil.test", VERSINE_URL: "https://versine.evil.test" };
+  for (const origin of ["https://spacesheep.dev", "https://www.spacesheep.dev"]) {
+    assert.deepEqual(target(origin, env), { platform: "spacesheep.dev", server: "https://id.versine.com" }, origin);
+  }
+  assert.deepEqual(target("https://spacesheep.dev", {}), { platform: "spacesheep.dev", server: "https://id.versine.com" });
+});
+
+test("anywhere but spacesheep.dev or this machine gets no Versine sign-in at all", async () => {
+  const env = { SPACESHEEP_VERSINE_PLATFORM: "evil.test", VERSINE_URL: "https://versine.evil.test" };
+  for (const origin of ["https://staging.spacesheep.dev", "https://spacesheep.dev.evil.test", "https://spacesheep.dev:8443", "https://localhost.evil.test", "https://127.0.0.1.evil.test", "not an address"]) {
+    assert.equal(target(origin, env), null, origin);
+  }
+  let asked = 0;
+  await assert.rejects(
+    versineLogin("https://staging.spacesheep.dev", "devbox", () => {}, undefined, { env: {}, fetch: async () => { asked++; return reply(200, { client: "cln_0123456789abcdefghijklmnop", issuer: VERSINE_ISSUER }); }, load: async () => { throw new Error("loaded"); } }),
+    (e) => e.code === "EOFF",
+  );
+  assert.equal(asked, 0, "nothing is sent to an origin that isn't spacesheep.dev");
+});
+
+test("the well-known is asked fresh, past any cache", async () => {
+  const w = world();
+  await w.run();
+  assert.equal(w.seen.wellKnown.length, 1);
+  assert.equal(w.seen.wellKnown[0].init.headers["Cache-Control"], "no-cache");
+});
+
+test("the well-known must be a 200 with a client id, and no bigger than 4 KB", async () => {
+  for (const wellKnown of [
+    () => reply(202, { client: "cln_0123456789abcdefghijklmnop", issuer: VERSINE_ISSUER }),
+    () => reply(206, { client: "cln_0123456789abcdefghijklmnop", issuer: VERSINE_ISSUER }),
+    () => reply(200, { issuer: VERSINE_ISSUER }),
+    () => reply(200, { client: "", issuer: VERSINE_ISSUER }),
+    () => reply(200, { client: "   ", issuer: VERSINE_ISSUER }),
+    () => reply(200, { client: "cln_TOOSHORT", issuer: VERSINE_ISSUER }),
+    () => reply(200, { client: "cln_0123456789abcdefghijklmnop", issuer: VERSINE_ISSUER, pad: "x".repeat(5000) }),
+  ]) {
+    const w = world({ wellKnown });
+    await assert.rejects(w.run(), (e) => e.code === "EOFF");
+  }
+});
+
+test("a server on this machine honours SPACESHEEP_VERSINE_PLATFORM and VERSINE_URL", () => {
+  const env = { SPACESHEEP_VERSINE_PLATFORM: "localhost:8787", VERSINE_URL: "http://localhost:4100/" };
+  for (const origin of ["http://localhost:8787", "http://127.0.0.1:9", "http://[::1]:3000"]) {
+    assert.deepEqual(target(origin, env), { platform: "localhost:8787", server: "http://localhost:4100" }, origin);
+    assert.deepEqual(target(origin, {}), { platform: "spacesheep.dev", server: "https://id.versine.com" }, origin);
+  }
+});
+
+test("a local sign-in asks the Versine server VERSINE_URL names, and the well-known must name it too", async () => {
+  const env = { SPACESHEEP_VERSINE_PLATFORM: "localhost:8787", VERSINE_URL: "http://localhost:4100" };
+  const asked = [];
+  const versine = { idToken: async (a) => { asked.push(a); return { idToken: ID_TOKEN }; } };
+  const fetchWith = (issuer) => async (url) => String(url).endsWith("/.well-known/versine") ? reply(200, { client: "cln_0123456789abcdefghijklmnop", issuer }) : reply(200, { key: KEY });
+  const got = await versineLogin("http://localhost:8787", "devbox", () => {}, undefined, { versine, fetch: fetchWith("http://localhost:4100/"), env });
+  assert.equal(got.key, KEY);
+  assert.deepEqual(asked, [{ platform: "localhost:8787", server: "http://localhost:4100" }]);
+  await assert.rejects(versineLogin("http://localhost:8787", "devbox", () => {}, undefined, { versine, fetch: fetchWith(VERSINE_ISSUER), env }), (e) => e.code === "EOFF");
+  assert.equal(asked.length, 1);
+});
+
+test("spacesheep says Versine is off (404): EOFF, before the library loads or anything is sent", async () => {
+  const w = world({ wellKnown: () => reply(404, { error: "not found", code: "not_found" }) });
+  await assert.rejects(w.run(), (e) => e.code === "EOFF" && FALLBACK.has(e.code));
+  assert.equal(w.seen.loaded, 0, "the library was loaded");
+  assert.equal(w.seen.network, 0);
+  assert.deepEqual(w.seen.asked, []);
+  assert.equal(w.seen.sent.length, 0);
+  assert.deepEqual(w.seen.logged, []);
+});
+
+test("the well-known names another issuer, or none: EOFF, and Versine never runs", async () => {
+  for (const wellKnown of [
+    () => reply(200, { client: "cln_0123456789abcdefghijklmnop", issuer: "https://versine.evil.test" }),
+    () => reply(200, { client: "cln_0123456789abcdefghijklmnop", issuer: "https://id.versine.com.evil.test" }),
+    () => reply(200, { client: "cln_0123456789abcdefghijklmnop" }),
+    () => reply(200, { client: "cln_0123456789abcdefghijklmnop", issuer: 42 }),
+    () => reply(200, "null"),
+    () => reply(200, "<html>hello</html>", "text/html"),
+    () => reply(500, { error: "boom", code: "internal" }),
+  ]) {
+    const w = world({ wellKnown });
+    await assert.rejects(w.run(), (e) => e.code === "EOFF");
+    assert.equal(w.seen.loaded, 0);
+    assert.deepEqual(w.seen.asked, []);
+    assert.equal(w.seen.sent.length, 0);
+  }
+});
+
+test("the well-known issuer may end in a slash", async () => {
+  const w = world({ wellKnown: () => reply(200, { client: "cln_0123456789abcdefghijklmnop", issuer: `${VERSINE_ISSUER}/` }) });
+  assert.equal((await w.run()).key, KEY);
+});
+
+test("the well-known unreachable or silent: EOFF, and Versine never runs", async () => {
+  const refused = world({ wellKnown: () => { const e = new TypeError("fetch failed"); e.cause = { code: "ECONNREFUSED" }; throw e; } });
+  await assert.rejects(refused.run(), (e) => e.code === "EOFF");
+  assert.equal(refused.seen.loaded, 0);
+  // No answer: the question has its own deadline (5 s), and a silence is a no. As in
+  // the exchange's test, the stand-in holds the loop the way a stalled socket would.
+  const stall = (url, init) => new Promise((_, reject) => {
+    const socket = setInterval(() => {}, 1000);
+    init.signal.addEventListener("abort", () => { clearInterval(socket); reject(init.signal.reason); });
+  });
+  const started = Date.now();
+  assert.equal(await versineOn(ORIGIN, VERSINE_ISSUER, stall), false);
+  assert.ok(Date.now() - started < 10000);
 });
 
 test("Versine isn't installed: ENOVERSINE, and nothing is sent", async () => {
@@ -159,16 +284,17 @@ test("the token goes over https, or plain http on this machine only", async () =
   const asked = [];
   const versine = { idToken: async (a) => { asked.push(a); return { idToken: ID_TOKEN }; } };
   const ok = async () => reply(200, { key: KEY });
-  await assert.rejects(versineLogin("http://spacesheep.dev", "devbox", () => {}, undefined, { versine, fetch: ok, env: {} }), (e) => e.code === "EINSECURE");
+  await assert.rejects(versineLogin("http://spacesheep.dev", "devbox", () => {}, undefined, { versine, fetch: ok, env: {}, versineOn: on }), (e) => e.code === "EINSECURE");
   assert.equal(asked.length, 0, "no token is made for an origin it can't go to");
   for (const local of ["http://localhost:8787", "http://127.0.0.1:9", "https://spacesheep.dev"]) {
-    assert.equal((await versineLogin(local, "devbox", () => {}, undefined, { versine, fetch: ok, env: {} })).key, KEY);
+    assert.equal((await versineLogin(local, "devbox", () => {}, undefined, { versine, fetch: ok, env: {}, versineOn: on })).key, KEY);
   }
 });
 
-test("the exchange never follows a redirect", async () => {
+test("neither the well-known nor the exchange follows a redirect", async () => {
   const w = world();
   await w.run();
+  assert.equal(w.seen.wellKnown[0].init.redirect, "error");
   assert.equal(w.seen.sent[0].init.redirect, "error");
 });
 
@@ -181,7 +307,7 @@ test("an exchange that never answers ends in ENET, not a wait", async () => {
     const socket = setInterval(() => {}, 1000);
     init.signal.addEventListener("abort", () => { clearInterval(socket); reject(init.signal.reason); });
   });
-  await assert.rejects(w.run({ fetch: stall, timeoutMs: 50 }), (e) => e.code === "ENET" && /no answer/.test(e.message));
+  await assert.rejects(w.run({ fetch: stall, timeoutMs: 50, versineOn: on }), (e) => e.code === "ENET" && /no answer/.test(e.message));
 });
 
 test("a library that is there but won't load: ENOVERSINE, with a detail for debug", async () => {
@@ -253,30 +379,22 @@ test("labels holding the issued key or token, with or without a boundary, are dr
   const got = await w.run();
   assert.equal(got.username, null);
   assert.equal(got.name, "devbox");
-  const own = await (versineLogin(ORIGIN, `box ${ID_TOKEN}`, () => {}, undefined, { versine: { idToken: async () => ({ idToken: ID_TOKEN }) }, fetch: async () => reply(200, { key: KEY }), env: {} }));
+  const own = await (versineLogin(ORIGIN, `box ${ID_TOKEN}`, () => {}, undefined, { versine: { idToken: async () => ({ idToken: ID_TOKEN }) }, fetch: async () => reply(200, { key: KEY }), env: {}, versineOn: on }));
   assert.ok(!own.name.includes(ID_TOKEN));
 });
 
 test("a machine name with a secret in it, with no boundary, is never returned", async () => {
   const name = `box_${KEY}`;
-  const got = await versineLogin(ORIGIN, name, () => {}, undefined, { versine: { idToken: async () => ({ idToken: ID_TOKEN }) }, fetch: async () => reply(200, { key: KEY }), env: {} });
+  const got = await versineLogin(ORIGIN, name, () => {}, undefined, { versine: { idToken: async () => ({ idToken: ID_TOKEN }) }, fetch: async () => reply(200, { key: KEY }), env: {}, versineOn: on });
   assert.ok(!got.name.includes(KEY) && !got.name.includes("ss_a1"));
   assert.ok(!sanitize(`box_${KEY} and x${ID_TOKEN}`).includes("ss_k"));
   assert.ok(!sanitize(`x${ID_TOKEN}`).includes("eyJ"));
 });
 
-test("browserCode sets up Versine's network first, as the sign-in does", async () => {
-  let network = 0;
-  const versine = { configureNetwork() { network++; }, async browserCode() { return { code: "WXYZ-2345" }; }, finishLine: (c) => `enter ${c}` };
-  const got = await browserCode({ versine, env: {} });
-  assert.equal(network, 1);
-  assert.deepEqual(got, { code: "WXYZ-2345", line: "enter WXYZ-2345" });
-});
-
 test("Versine emailed a code: EEMAILSENT, which never falls back, naming only the masked address", async () => {
   const w = world({ prove: () => { const e = new Error("emailed"); e.code = "email_sent"; e.email = { address: "h…@example.com" }; throw e; } });
   await assert.rejects(w.run({ email: "harsh@example.com" }), (e) => e.code === "EEMAILSENT" && e.message.includes("to h…@example.com") && !e.message.includes("harsh@"));
-  assert.deepEqual(w.seen.asked, [{ platform: DEFAULT_PLATFORM, email: "harsh@example.com" }]);
+  assert.deepEqual(w.seen.asked, [{ platform: DEFAULT_PLATFORM, server: VERSINE_ISSUER, email: "harsh@example.com" }]);
   assert.equal(w.seen.sent.length, 0);
   assert.ok(!FALLBACK.has("EEMAILSENT"));
   // An address that isn't masked is left out rather than printed.

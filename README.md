@@ -28,7 +28,8 @@ npx spacesheep mcp add codex  # or: npx spacesheep mcp add claude
 key `login` saved, so it needs no browser or OAuth: Codex runs this CLI's local MCP
 server (`spacesheep mcp`) from `$CODEX_HOME/config.toml` (else `~/.codex`), and Claude
 Code connects to `https://mcp.spacesheep.dev/mcp` from the active config only
-(`$CLAUDE_CONFIG_DIR/.claude.json` when that is set, else `~/.claude.json`), with a headers helper that
+(`$CLAUDE_CONFIG_DIR/.claude.json` when that names a folder other than `~/.claude`,
+else `~/.claude.json`), with a headers helper that
 prints the key on each connect. Every other server and setting in the file stays as
 it was. A new session of the agent shows the tools. `--dry-run` shows what would
 change. A config it can't write (not plain JSON, say) fails with the reason and exit 1.
@@ -40,7 +41,8 @@ npx -y spacesheep@latest install
 ```
 
 One command per machine, however many harnesses it runs. It signs the machine in
-(once, in the browser, or with `--code ssc_…` / `--key ss_…` and no browser), then
+(once: with no browser when it can, else a link to approve, or with `--code ssc_…` /
+`--key ss_…`), then
 points every harness it finds at `spacesheep mcp`, a local stdio server that uses
 that one key: **Claude Code** (every account), **Codex**, **Gemini CLI**,
 **Antigravity**, **Cursor**, **Windsurf**, **VS Code** and **opencode**. It also

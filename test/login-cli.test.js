@@ -16,6 +16,7 @@ const ID_TOKEN = "eyJhbGciOiJFUzI1NiJ9." + "p".repeat(80) + "." + "s".repeat(86)
 const KEY = "ss_" + "a1".repeat(24);
 const OLD_KEY = "ss_" + "0f".repeat(24);
 const BAD_KEY = "ss_" + "9".repeat(48);
+const VERSINE_ISSUER = "https://id.versine.com";
 
 // The stand-in library: what the real one does at its edges. It writes its own lines
 // on stderr, notes each call in a file, and proves or fails as FAKE_VERSINE says.
@@ -41,17 +42,6 @@ export async function idToken({ platform, email, code }) {
   process.stderr.write("  versine  Signed in as a***@example.com\\n");
   return { platform: { name: "Spacesheep", domain: platform }, identity: "idn_1", idToken: ${JSON.stringify(ID_TOKEN)} };
 }
-// 0.3.0 has browserCode and finishLine (PROD-538), 0.2.0 neither; FAKE_VERSINE_BCODE stands
-// in for a release that has them: the code it returns, or "throw". FAKE_VERSINE_NO_FINISHLINE
-// leaves finishLine out.
-export const browserCode = process.env.FAKE_VERSINE_BCODE ? async ({ platform }) => {
-  note("browserCode " + platform);
-  if (process.env.FAKE_VERSINE_BCODE === "throw") throw new Error("no browser sign-in is waiting");
-  return { code: process.env.FAKE_VERSINE_BCODE, expiresAt: "2026-12-17T20:02:00Z", platform: { name: "Spacesheep", domain: platform }, identity: "idn_1" };
-} : undefined;
-export const finishLine = process.env.FAKE_VERSINE_BCODE && !process.env.FAKE_VERSINE_NO_FINISHLINE
-  ? (code) => { note("finishLine " + code); return "To finish, enter this code on the sign-in page: " + code; }
-  : undefined;
 `;
 
 let root, cli;
@@ -76,8 +66,11 @@ const WORD = "ssg_" + "0123456789abcdef".repeat(2);
  * "empty" (tools/list gets a 200 that is no JSON-RPC answer). `device`: the browser
  * sign-in is approved at once with `issued`, instead of refused. `github: "off"`: the
  * GitHub sign-in isn't switched on (404), so --github falls back to the browser.
+ * `versine`: what `/.well-known/versine` says. "on" names Versine's own issuer (the
+ * children get no VERSINE_URL, so that is the server the CLI asks for); "off" is a 404;
+ * "drop" closes the socket; any other string is the issuer it names instead.
  */
-async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = false, github = "on" } = {}) {
+async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = false, github = "on", versine = "on" } = {}) {
   const hits = [];
   const srv = http.createServer((req, res) => {
     let b = "";
@@ -85,6 +78,11 @@ async function server({ exchange = ISSUED, issued = KEY, mcp = "ok", device = fa
     req.on("end", () => {
       hits.push(req.url);
       const send = (status, body, headers = {}) => { res.writeHead(status, { "Content-Type": "application/json", ...headers }); res.end(body === undefined ? "" : JSON.stringify(body)); };
+      if (req.url === "/.well-known/versine") {
+        if (versine === "off") return send(404, { error: "not found", code: "not_found" });
+        if (versine === "drop") return req.socket.destroy();
+        return send(200, { client: "cln_0123456789abcdefghijklmnop", issuer: versine === "on" ? VERSINE_ISSUER : versine });
+      }
       if (req.url === "/api/cli/versine/exchange") { const [st, body, type] = exchange(); if (type) { res.writeHead(st, { "Content-Type": type }); return res.end(body); } return send(st, body); }
       if (req.url === "/api/account/keys/connect") return send(200, { key: issued, username: "ada" });
       if (req.url === "/api/cli/redeem") return send(200, { key: issued, username: "ada", name: "devbox" });
@@ -131,13 +129,14 @@ function run(args, origin, env = {}, { old, originsIn = "env", seed, input } = {
   if (typeof env === "function") env = env(dir);
   const log = path.join(dir, "versine.log");
   const preload = path.join(dir, "github.js");
-  fs.writeFileSync(preload, `const f = globalThis.fetch; globalThis.fetch = (u, i) => f(String(u).replace("https://api.github.com", ${JSON.stringify(origin)}), i);`);
+  // The origin comes in through the environment, so no test value becomes code.
+  fs.writeFileSync(preload, `const f = globalThis.fetch; globalThis.fetch = (u, i) => f(String(u).replace("https://api.github.com", process.env.FAKE_GITHUB_ORIGIN), i);`);
   const start = old ? { key: OLD_KEY, username: "ada", ...(old === true ? {} : old) } : {};
   if (originsIn === "config") Object.assign(start, { origin, appOrigin: origin });
   if (old || originsIn === "config") fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(start));
   const childEnv = {
     PATH: process.env.PATH, HOME: dir, SPACESHEEP_CONFIG_DIR: dir, SPACESHEEP_NO_UPDATE_CHECK: "1", SPACESHEEP_KEY: "",
-    FAKE_VERSINE_LOG: log, NODE_OPTIONS: `--require ${preload}`, ...(originsIn === "env" ? { SPACESHEEP_ORIGIN: origin, SPACESHEEP_APP_ORIGIN: origin } : {}), ...env,
+    FAKE_VERSINE_LOG: log, FAKE_GITHUB_ORIGIN: origin, NODE_OPTIONS: `--require ${preload}`, ...(originsIn === "env" ? { SPACESHEEP_ORIGIN: origin, SPACESHEEP_APP_ORIGIN: origin } : {}), ...env,
   };
   for (const k of ["CI", "GITHUB_ACTIONS"]) if (!(k in env)) delete childEnv[k];
   return new Promise((resolve) => {
@@ -256,6 +255,49 @@ test("without the library, login goes to the browser with nothing said about Ver
     assert.ok(s.hits.includes("/cli/start"));
     assert.ok(!/no browser didn't work|browser instead/.test(r.stderr));
   } finally { fs.renameSync(`${mod}.off`, mod); s.close(); }
+});
+
+// Before Versine runs, the app says whether it takes Versine sign-ins. Anything but a
+// yes naming Versine's issuer goes straight to the browser, with nothing said and
+// nothing of Versine's loaded.
+for (const [why, versine] of [
+  ["spacesheep says Versine is off (404)", "off"],
+  ["spacesheep names another Versine server", "https://versine.evil.test"],
+  ["spacesheep's well-known can't be reached", "drop"],
+]) {
+  test(`${why}: the browser signs in, and Versine never runs`, async () => {
+    const s = await server({ versine, device: true });
+    try {
+      // In debug mode: no line, the browser sign-in's included, may show the key.
+      const r = await run(["login"], s.origin, { SPACESHEEP_DEBUG: "1" });
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(s.hits.includes("/.well-known/versine"), "the well-known wasn't asked");
+      assert.equal(r.versine, "", "the library was loaded");
+      assert.ok(!s.hits.includes("/api/cli/versine/exchange"));
+      assert.ok(s.hits.includes("/cli/start"), "the browser sign-in didn't start");
+      assert.equal(r.config.key, KEY);
+      assert.doesNotMatch(r.stderr, /versine|no browser didn't work|browser instead/i);
+      clean(r);
+    } finally { s.close(); }
+  });
+}
+
+test("a Versine sign-in prints no browser code, and --json carries none", async () => {
+  const s = await server();
+  try {
+    const r = await run(["login", "--name", "devbox"], s.origin);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stderr + r.stdout, /To finish/);
+    assert.doesNotMatch(r.versine, /browserCode|finishLine/);
+    const j = await run(["login", "--name", "devbox", "--json"], s.origin);
+    assert.equal(j.status, 0, j.stderr);
+    const out = JSON.parse(j.stdout);
+    assert.equal(out.ok, true);
+    assert.equal(out.via, "versine");
+    assert.ok(!("browser_code" in out), j.stdout);
+    assert.doesNotMatch(j.stderr, /To finish/);
+    clean(r); clean(j);
+  } finally { s.close(); }
 });
 
 // Each way in that issues a key, checked before it is saved: the old sign-in stays
@@ -397,45 +439,6 @@ test("install --code checks the new key once", async () => {
   } finally { s.close(); }
 });
 
-test("after login, a library with browserCode adds the code that finishes the browser's sign-in", async () => {
-  const s = await server();
-  try {
-    const r = await run(["login", "--name", "devbox"], s.origin, { FAKE_VERSINE_BCODE: "WXYZ-2345" });
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.versine, /browserCode spacesheep\.dev\nfinishLine WXYZ-2345/);
-    assert.match(r.stderr, /✓ Signed in as @ada on "devbox"[\s\S]*To finish, enter this code on the sign-in page: WXYZ-2345\n/);
-    assert.equal(r.stdout, "");
-    clean(r);
-  } finally { s.close(); }
-});
-
-test("a library with browserCode but no finishLine still prints the same line", async () => {
-  const s = await server();
-  try {
-    const r = await run(["login", "--name", "devbox"], s.origin, { FAKE_VERSINE_BCODE: "K7QM-4PXR", FAKE_VERSINE_NO_FINISHLINE: "1" });
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stderr, /To finish, enter this code on the sign-in page: K7QM-4PXR\n/);
-    clean(r);
-  } finally { s.close(); }
-});
-
-for (const [why, env] of [
-  ["today's library has no browserCode", {}],
-  ["browserCode fails", { FAKE_VERSINE_BCODE: "throw" }],
-  ["browserCode returns something that isn't a code", { FAKE_VERSINE_BCODE: "not a code" }],
-]) {
-  test(`${why}: login still succeeds, with no code line`, async () => {
-    const s = await server();
-    try {
-      const r = await run(["login", "--name", "devbox"], s.origin, env);
-      assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.config.key, KEY);
-      assert.doesNotMatch(r.stderr, /To finish/);
-      clean(r);
-    } finally { s.close(); }
-  });
-}
-
 // `mcp add <agent>`: one entry, on the key `login` saved, with no sign-in of its own.
 for (const [which, file, check] of [
   ["codex", ".codex/config.toml", (text, bin) => {
@@ -503,36 +506,6 @@ test("mcp add names only codex or claude", async () => {
     assert.deepEqual(s.hits.filter((h) => h !== "/v1/doors.json"), []);
   } finally { s.close(); }
 });
-
-// The browser code finishes a Versine sign-in, so it is asked for only right after one.
-test("a Versine sign-in prints the browser code", async () => {
-  const s = await server();
-  try {
-    const r = await run(["login"], s.origin, { FAKE_VERSINE_BCODE: "WXYZ-2345" });
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.versine, /browserCode/);
-    assert.match(r.stderr, /To finish, enter this code on the sign-in page: WXYZ-2345/);
-    clean(r);
-  } finally { s.close(); }
-});
-
-for (const [why, args, env, opts] of [
-  ["Versine can't prove who this is, so the browser signs in", ["login"], { FAKE_VERSINE: "proof" }, {}],
-  ["--github didn't work, so the browser signs in", ["login", "--github"], { GH_TOKEN: "gho_" + "t".repeat(36) }, { github: "off" }],
-]) {
-  test(`${why}: no browser code is asked for or printed`, async () => {
-    const s = await server({ device: true, ...opts });
-    try {
-      const r = await run(args, s.origin, { ...env, FAKE_VERSINE_BCODE: "WXYZ-2345" });
-      assert.equal(r.status, 0, r.stderr);
-      assert.ok(s.hits.includes("/cli/start"), "the browser sign-in didn't run");
-      assert.equal(r.config.key, KEY);
-      assert.doesNotMatch(r.versine, /browserCode/);
-      assert.doesNotMatch(r.stderr, /To finish|WXYZ-2345/);
-      clean(r);
-    } finally { s.close(); }
-  });
-}
 
 // `mcp add claude` writes only the active Claude config, `mcp add codex` only CODEX_HOME's.
 const CLAUDE_HOMES = (dir) => {

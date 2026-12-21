@@ -45,7 +45,7 @@ const { McpClient } = require("../lib/mcp");
 const os = require("os");
 const { deviceLogin, connectWithKey, redeemCode, agentClient } = require("../lib/login");
 const { githubLogin } = require("../lib/login-github");
-const { signIn, browserCode } = require("../lib/login-versine");
+const { signIn } = require("../lib/login-versine");
 const { deploy } = require("../lib/deploy");
 const { updateNotice, selfUpdate } = require("../lib/update");
 const { refusalOf, EXIT_STOP_RETRYING } = require("../lib/refusals");
@@ -340,13 +340,7 @@ const commands = {
       } else {
         log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""}. Key saved to ${cfg.configPath()}\n`);
       }
-      // The code that finishes a sign-in started in a browser, in the library's own
-      // words (lib/login-versine.js browserCode; @versine/cli 0.3.0 and newer). Only
-      // right after Versine signed this run in: after the browser sign-in (Versine
-      // couldn't, or --github that fell back) there is no Versine sign-in to finish.
-      const finish = got.via === "versine" ? await browserCode({ log }) : null;
-      if (finish) log(`  ${finish.line}\n`);
-      if (opts.json) out({ ok: true, via: got.via, username: got.username || null, machine: got.machine || null, new_account: !!got.newAccount, browser_code: finish ? finish.code : null });
+      if (opts.json) out({ ok: true, via: got.via, username: got.username || null, machine: got.machine || null, new_account: !!got.newAccount });
       return;
     }
     const { key, username } = await deviceLogin(cfg.origin(), log, { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) });
