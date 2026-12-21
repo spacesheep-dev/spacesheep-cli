@@ -1,5 +1,8 @@
 # spacesheep
 
+[![Listed in Awesome MCP Servers](https://sagargupta.online/awesome-mcp-servers/badge.svg)](https://github.com/Sagargupta16/awesome-mcp-servers)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/spacesheep-dev-setup-dd6f092d/badge.svg)](https://tensorblock.co/mcp/servers/spacesheep-dev-setup-dd6f092d)
+
 Publish web pages to [spacesheep.dev](https://spacesheep.dev) from a terminal or CI.
 
 Spacesheep hosts single-file web pages (dashboards, reports, docs, small apps) at
