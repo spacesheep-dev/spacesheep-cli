@@ -193,7 +193,7 @@ const HELP = `
                              before uploading (or says the same files are already live).
 
   Exit codes
-    0 done   1 failed or refused   2 wrong command line   3 not signed in
+    0 done   1 failed or refused   2 wrong command line, or waiting on you (an emailed sign-in code)   3 not signed in
     4 stop_retrying: the server refuses this call until something changes — don't run it again
     --json                   print the server's JSON result
 

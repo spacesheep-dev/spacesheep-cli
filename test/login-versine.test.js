@@ -400,3 +400,31 @@ test("Versine emailed a code: EEMAILSENT, which never falls back, naming only th
   // An address that isn't masked is left out rather than printed.
   assert.ok(!emailSentLine({ address: "harsh@example.com" }).includes("harsh"));
 });
+
+test("--code / --email that Versine can't finish: stop with why, never the browser", async () => {
+  const { signIn } = require("../lib/login-versine");
+  let browser = 0;
+  const login = { agentClient: () => undefined, deviceLogin: async () => { browser++; return { key: KEY, username: "u" }; } };
+  for (const [err, want] of [
+    [Object.assign(new Error("that code didn't work"), { code: "EPROOF", hint: "ask for a new one" }), /that code didn't work/],
+    [Object.assign(new Error("Versine isn't installed here"), { code: "ENOVERSINE" }), /isn't installed/],
+    [Object.assign(new Error("off"), { code: "EOFF" }), /isn't accepting Versine/],
+  ]) {
+    for (const versineOpts of [{ code: "123456" }, { email: "a@b.c" }]) {
+      await assert.rejects(
+        signIn(() => {}, { name: "box", login, env: {}, versineOpts, versineLogin: async () => { throw err; }, save: () => {}, check: async () => ({}) }),
+        (e) => e.code === "EVERSINE" && want.test(e.message) && (err.hint ? e.hint === err.hint : true),
+      );
+    }
+  }
+  assert.equal(browser, 0);
+  // With no flags, the same failures still go on to the browser.
+  await signIn(() => {}, { name: "box", login, env: {}, versineLogin: async () => { throw Object.assign(new Error("x"), { code: "EPROOF" }); }, save: () => {}, check: async () => ({}) });
+  assert.equal(browser, 1);
+});
+
+test("an emailed code is waiting on the user: exit 2", () => {
+  const { exitCodeFor } = require("../lib/refusals");
+  assert.equal(exitCodeFor(Object.assign(new Error("x"), { code: "EEMAILSENT" })), 2);
+  assert.equal(exitCodeFor(Object.assign(new Error("x"), { code: "EVERSINE" })), 1);
+});
