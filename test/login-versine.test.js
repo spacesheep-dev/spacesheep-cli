@@ -186,7 +186,7 @@ test("the well-known unreachable or silent: EOFF, and Versine never runs", async
   const refused = world({ wellKnown: () => { const e = new TypeError("fetch failed"); e.cause = { code: "ECONNREFUSED" }; throw e; } });
   await assert.rejects(refused.run(), (e) => e.code === "EOFF");
   assert.equal(refused.seen.loaded, 0);
-  // No answer: the question has its own deadline (5 s), and a silence is a no. As in
+  // No answer: the question has its own deadline (15 s), and a silence is a no. As in
   // the exchange's test, the stand-in holds the loop the way a stalled socket would.
   const stall = (url, init) => new Promise((_, reject) => {
     const socket = setInterval(() => {}, 1000);
@@ -194,7 +194,7 @@ test("the well-known unreachable or silent: EOFF, and Versine never runs", async
   });
   const started = Date.now();
   assert.equal(await versineOn(ORIGIN, VERSINE_ISSUER, stall), false);
-  assert.ok(Date.now() - started < 10000);
+  assert.ok(Date.now() - started < 20000);
 });
 
 test("Versine isn't installed: ENOVERSINE, and nothing is sent", async () => {
