@@ -1,6 +1,6 @@
 // `spacesheep login` as a person or an agent runs it: the real bin/spacesheep.js in a
-// child process, a stand-in global `versine` in npm's global folder for the test (no
-// switch in the CLI for tests), and a local server for the app, the MCP and the browser sign-in.
+// child process, a stand-in @versine/cli in a copy's own node_modules (no switch in the
+// CLI for tests), and a local server for the app, the MCP and the browser sign-in.
 // What is pinned: a key is saved only once it works, only Versine's own failures end in
 // the browser, the flags that pick another way never reach Versine, and neither the
 // ID token nor the key shows on stdout or stderr, even in debug mode.
@@ -18,41 +18,42 @@ const OLD_KEY = "ss_" + "0f".repeat(24);
 const BAD_KEY = "ss_" + "9".repeat(48);
 const VERSINE_ISSUER = "https://id.versine.com";
 
-// The stand-in Versine: a global `versine` CLI, as `npm install -g @versine/cli` leaves
-// it. `versine token` writes its own lines on stderr and one JSON object on stdout, notes
-// each call (and the server it was given) in a file, and proves or fails as FAKE_VERSINE
-// says.
+// The stand-in library: what the real one does at its edges. It writes its own lines
+// on stderr, notes each call in a file, and proves or fails as FAKE_VERSINE says.
 const FAKE = `
-const fs = require("node:fs");
+import fs from "node:fs";
 const note = (s) => process.env.FAKE_VERSINE_LOG && fs.appendFileSync(process.env.FAKE_VERSINE_LOG, s + "\\n");
-const args = process.argv.slice(2);
-if (args[0] === "--version") { console.log("0.5.0"); process.exit(0); }
-const flag = (n) => { const i = args.indexOf(n); return i < 0 ? undefined : args[i + 1]; };
-const platform = flag("--platform"), email = flag("--email"), code = flag("--code");
-note("idToken " + platform + (email ? " email=" + email : "") + (code ? " code=" + code : "") + " server=" + process.env.VERSINE_URL);
-process.stderr.write("  versine  Proving your identity\\n");
-const fail = (error) => { console.log(JSON.stringify({ error })); process.exit(error.code === "email_sent" ? 2 : 1); };
-// Nothing proves the user, so Versine emails a code and a link (or has no address).
-if (process.env.FAKE_VERSINE === "email" && !code) fail({ code: "email_sent", message: "Versine emailed a code.", email: { address: "a…@example.com", subject: "Sign in to Spacesheep", next: "spacesheep login --code <code>", expiresAt: "2026-12-18T20:00:00Z" } });
-if (process.env.FAKE_VERSINE === "no_email") fail({ code: "no_email", message: "No address to email." });
-if (process.env.FAKE_VERSINE === "proof") fail({ code: "no_method", message: "No sign-in on this machine proves who you are.", hint: "Sign in to GitHub with gh auth login." });
-process.stderr.write("  versine  Signed in as a***@example.com\\n");
-console.log(JSON.stringify({ platform: { name: "Spacesheep", domain: platform }, identity: "idn_1", idToken: ${JSON.stringify(ID_TOKEN)} }));
+export function configureNetwork() { note("configureNetwork"); }
+export async function idToken({ platform, email, code }) {
+  note("idToken " + platform + (email ? " email=" + email : "") + (code ? " code=" + code : ""));
+  process.stderr.write("  versine  Proving your identity\\n");
+  // 0.4.0: nothing proves the user, so Versine emails a code and a link (or has no address).
+  if (process.env.FAKE_VERSINE === "email" && !code) {
+    const e = new Error("Versine emailed a code."); e.code = "email_sent";
+    e.email = { address: "a…@example.com", subject: "Sign in to Spacesheep", next: "spacesheep login --code <code>", expiresAt: "2026-12-18T20:00:00Z" };
+    throw e;
+  }
+  if (process.env.FAKE_VERSINE === "no_email") { const e = new Error("No address to email."); e.code = "no_email"; throw e; }
+  if (process.env.FAKE_VERSINE === "proof") {
+    const e = new Error("No sign-in on this machine proves who you are.");
+    e.code = "no_method"; e.hint = "Sign in to GitHub with gh auth login.";
+    throw e;
+  }
+  process.stderr.write("  versine  Signed in as a***@example.com\\n");
+  return { platform: { name: "Spacesheep", domain: platform }, identity: "idn_1", idToken: ${JSON.stringify(ID_TOKEN)} };
+}
 `;
 
 let root, cli;
-// Where npm keeps global packages under a prefix.
-const globalRoot = (prefix) => (process.platform === "win32" ? path.join(prefix, "node_modules") : path.join(prefix, "lib", "node_modules"));
 test.before(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "ss-login-cli-"));
   cli = path.join(root, "cli");
   const repo = path.join(__dirname, "..");
   for (const part of ["bin", "lib", "package.json"]) fs.cpSync(path.join(repo, part), path.join(cli, part), { recursive: true });
-  // npm's global folder for these tests (npm_config_prefix): where `npm root -g` looks.
-  const mod = path.join(globalRoot(path.join(root, "global")), "@versine", "cli");
-  fs.mkdirSync(path.join(mod, "dist"), { recursive: true });
-  fs.writeFileSync(path.join(mod, "package.json"), JSON.stringify({ name: "@versine/cli", version: "0.5.0", bin: { versine: "./dist/main.js" } }));
-  fs.writeFileSync(path.join(mod, "dist", "main.js"), FAKE);
+  const mod = path.join(cli, "node_modules", "@versine", "cli");
+  fs.mkdirSync(mod, { recursive: true });
+  fs.writeFileSync(path.join(mod, "package.json"), JSON.stringify({ name: "@versine/cli", version: "0.2.0", type: "module", exports: { ".": "./index.js" } }));
+  fs.writeFileSync(path.join(mod, "index.js"), FAKE);
 });
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -135,8 +136,6 @@ function run(args, origin, env = {}, { old, originsIn = "env", seed, input } = {
   if (old || originsIn === "config") fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify(start));
   const childEnv = {
     PATH: process.env.PATH, HOME: dir, SPACESHEEP_CONFIG_DIR: dir, SPACESHEEP_NO_UPDATE_CHECK: "1", SPACESHEEP_KEY: "",
-    // Versine is the global one in root/global; npm works offline, so an install fails at once.
-    npm_config_prefix: path.join(root, "global"), npm_config_cache: path.join(root, "npm-cache"), npm_config_offline: "true",
     FAKE_VERSINE_LOG: log, FAKE_GITHUB_ORIGIN: origin, NODE_OPTIONS: `--require ${preload}`, ...(originsIn === "env" ? { SPACESHEEP_ORIGIN: origin, SPACESHEEP_APP_ORIGIN: origin } : {}), ...env,
   };
   for (const k of ["CI", "GITHUB_ACTIONS"]) if (!(k in env)) delete childEnv[k];
@@ -165,7 +164,7 @@ test("Versine signs in: the key is checked, then saved, and the account's creati
   try {
     const r = await run(["login", "--name", "devbox"], s.origin, { SPACESHEEP_DEBUG: "1" });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.versine, /^idToken spacesheep\.dev server=https:\/\/id\.versine\.com$/m);
+    assert.match(r.versine, /configureNetwork\nidToken spacesheep\.dev/);
     assert.equal(r.config.key, KEY);
     assert.equal(r.config.username, "ada");
     assert.equal(r.config.machine, "devbox");
@@ -247,16 +246,15 @@ for (const [what, args, env] of [
   });
 }
 
-test("no Versine and npm can't install it: login says so once and goes to the browser", async () => {
+test("without the library, login goes to the browser with nothing said about Versine", async () => {
   const s = await server();
+  const mod = path.join(cli, "node_modules");
+  fs.renameSync(mod, `${mod}.off`);
   try {
-    // An empty global folder, and npm offline: the install fails at once.
-    const r = await run(["login"], s.origin, { npm_config_prefix: path.join(root, "empty-global") });
-    assert.match(r.stderr, /Installing Versine, which Spacesheep signs in with: npm install -g @versine\/cli/);
-    assert.match(r.stderr, /Couldn't set up Versine\. Signing in through the browser instead\./);
+    const r = await run(["login"], s.origin);
     assert.ok(s.hits.includes("/cli/start"));
-    assert.equal(r.versine, "");
-  } finally { s.close(); }
+    assert.ok(!/no browser didn't work|browser instead/.test(r.stderr));
+  } finally { fs.renameSync(`${mod}.off`, mod); s.close(); }
 });
 
 // Before Versine runs, the app says whether it takes Versine sign-ins. Anything but a

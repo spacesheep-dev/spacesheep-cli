@@ -9,10 +9,14 @@
     "bin",
     "lib",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "npm-shrinkwrap.json"
   ],
   "engines": {
     "node": ">=20"
+  },
+  "optionalDependencies": {
+    "@versine/cli": "0.4.0"
   },
   "keywords": [
     "spacesheep",

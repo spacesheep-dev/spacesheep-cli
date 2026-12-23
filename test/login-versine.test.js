@@ -58,8 +58,7 @@ test("signs up: the token is traded for a key, and only the exchange sees it", a
   const w = world();
   const got = await w.run();
   assert.deepEqual(got, { key: KEY, username: "ada", name: "devbox", newAccount: true });
-  // Versine runs as its own process: nothing changes this one's networking.
-  assert.equal(w.seen.network, 0);
+  assert.equal(w.seen.network, 1);
   assert.deepEqual(w.seen.asked, [{ platform: DEFAULT_PLATFORM, server: VERSINE_ISSUER }]);
   assert.deepEqual(w.seen.wellKnown.map((h) => h.url), [WELL_KNOWN]);
   assert.equal(w.seen.sent.length, 1);
@@ -428,69 +427,4 @@ test("an emailed code is waiting on the user: exit 2", () => {
   const { exitCodeFor } = require("../lib/refusals");
   assert.equal(exitCodeFor(Object.assign(new Error("x"), { code: "EEMAILSENT" })), 2);
   assert.equal(exitCodeFor(Object.assign(new Error("x"), { code: "EVERSINE" })), 1);
-});
-
-// Versine is a global `versine`, installed once by `login` when it's missing or too old.
-// A fake npm: `root -g` answers a folder; `install -g` puts a package there (or fails).
-function fakeSys({ have = null, installs = "0.5.0" } = {}) {
-  const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ss-versine-"));
-  const put = (version) => {
-    const dir = path.join(root, "@versine", "cli");
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "@versine/cli", version, bin: { versine: "./dist/main.js" } }));
-  };
-  if (have) put(have);
-  const calls = [];
-  return {
-    calls, root,
-    spawnSync: (cmd, args, opts) => {
-      calls.push(args.join(" "));
-      assert.ok(!Object.keys(opts.env).some((k) => /^npm_(command|lifecycle|config_global)/i.test(k)), "npx's settings reached npm");
-      if (args[0] === "root") return { status: 0, stdout: root + "\n" };
-      if (args[0] === "install") { if (!installs) return { status: 1 }; put(installs); return { status: 0 }; }
-      return { status: 1 };
-    },
-    execFileSync: () => { throw new Error("no PATH lookups here"); },
-  };
-}
-const NOT_ON_PATH = { PATH: "", VERSINE_HOME: "/nonexistent", npm_command: "exec", npm_lifecycle_event: "npx", npm_config_global: "false" };
-
-test("a current global versine is used as it is: no install", async () => {
-  const { loadVersine } = require("../lib/login-versine");
-  const sys = fakeSys({ have: "0.5.0" });
-  const said = [];
-  const v = await loadVersine({ env: NOT_ON_PATH, sys, say: (l) => said.push(l) });
-  assert.equal(typeof v.idToken, "function");
-  assert.ok(!sys.calls.some((c) => c.startsWith("install")));
-  assert.equal(said.length, 0);
-});
-
-test("no global versine, or one older than 0.5.0: one line, then npm install -g @versine/cli", async () => {
-  const { loadVersine } = require("../lib/login-versine");
-  for (const have of [null, "0.4.0"]) {
-    const sys = fakeSys({ have });
-    const said = [];
-    await loadVersine({ env: NOT_ON_PATH, sys, say: (l) => said.push(l) });
-    assert.deepEqual(sys.calls.filter((c) => c.startsWith("install")), ["install -g @versine/cli"]);
-    assert.equal(said.length, 1);
-    assert.match(said[0], /Installing Versine, which Spacesheep signs in with: npm install -g @versine\/cli/);
-  }
-});
-
-test("npm can't install Versine: it throws, and library() makes that ENOVERSINE with a detail", async () => {
-  const { loadVersine } = require("../lib/login-versine");
-  const sys = fakeSys({ installs: null });
-  await assert.rejects(loadVersine({ env: NOT_ON_PATH, sys, say: () => {} }), /npm install -g @versine\/cli failed/);
-  const old = fakeSys({ installs: "0.4.0" });
-  await assert.rejects(loadVersine({ env: NOT_ON_PATH, sys: old, say: () => {} }), /0\.5\.0 or newer/);
-});
-
-test("versions compare by number", () => {
-  const { versionOf, atLeast, MIN_VERSINE } = require("../lib/login-versine");
-  assert.deepEqual(versionOf("versine 0.10.2\n"), [0, 10, 2]);
-  assert.ok(atLeast(versionOf("0.10.0"), MIN_VERSINE));
-  assert.ok(atLeast(versionOf("1.0.0"), MIN_VERSINE));
-  assert.ok(!atLeast(versionOf("0.4.9"), MIN_VERSINE));
-  assert.ok(!atLeast(null, MIN_VERSINE));
 });
