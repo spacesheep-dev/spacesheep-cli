@@ -45,6 +45,7 @@ const { McpClient } = require("../lib/mcp");
 const os = require("os");
 const { deviceLogin, connectWithKey, redeemCode, agentClient } = require("../lib/login");
 const { githubLogin } = require("../lib/login-github");
+const { signIn } = require("../lib/login-versine");
 const { deploy } = require("../lib/deploy");
 const { updateNotice, selfUpdate } = require("../lib/update");
 const { refusalOf, EXIT_STOP_RETRYING } = require("../lib/refusals");
@@ -60,7 +61,10 @@ const HELP = `
   spacesheep ${pkg.version} — publish web pages to spacesheep.dev from a terminal or CI
 
   Usage
-    spacesheep login                       sign in through the browser (stores a key in ~/.config/spacesheep)
+    spacesheep login                       sign in (stores a key in ~/.config/spacesheep). Signs in with no
+                                           browser when it can; otherwise prints a link to approve.
+    spacesheep login --email a@b.c         where Versine emails a sign-in code when nothing on this machine proves who you are
+    spacesheep login --code <code>         finish with the code from that email
     spacesheep login --code ssc_…          sign in with the one-time code from the prompt on spacesheep.dev/start
                                            (no browser: you approved it by copying it while signed in)
     spacesheep login --github              sign in with no browser, as the GitHub account this machine's token
@@ -83,6 +87,8 @@ const HELP = `
                                            stdin, never on screen. --package <npm spec> pins the version
     spacesheep mcp                         the spacesheep MCP server over stdio, on this machine's key —
                                            what install points every harness at
+    spacesheep mcp add codex|claude        connect one agent on the key \`login\` saved: writes a spacesheep
+                                           entry to its config (no browser, no OAuth). Sign in first
     spacesheep mcp status | uninstall      which harnesses go through it; take it out of them
     spacesheep logout                      forget the stored key
     spacesheep whoami                      who the stored key belongs to
@@ -187,7 +193,7 @@ const HELP = `
                              before uploading (or says the same files are already live).
 
   Exit codes
-    0 done   1 failed or refused   2 wrong command line   3 not signed in
+    0 done   1 failed or refused   2 wrong command line, or waiting on you (an emailed sign-in code)   3 not signed in
     4 stop_retrying: the server refuses this call until something changes — don't run it again
     --json                   print the server's JSON result
 
@@ -265,7 +271,8 @@ const commands = {
   async login(opts) {
     // `--code ssc_…`: the one-time code in the personal prompt on spacesheep.dev/start.
     // Already approved, so no browser: the code becomes a key named after this machine.
-    if (opts.code !== undefined) {
+    // Any other `--code` is the one Versine emailed (plain login below takes it).
+    if (opts.code !== undefined && /^\s*ssc_/.test(String(opts.code))) {
       if (opts.scope) throw new Error("--code signs in with a full key; --scope doesn't apply to it");
       const name = (opts.name || os.hostname().split(".")[0] || "computer").slice(0, 60);
       const { key, username, name: saved } = await redeemCode(cfg.appOrigin(), opts.code, name, log, agentClient(process.env));
@@ -310,7 +317,33 @@ const commands = {
     // `--scope stream`: a key that can only push to your streams — the kind to leave on a lab box.
     const scope = opts.scope === "stream" || opts.scope === "streams" ? "stream" : undefined;
     if (opts.scope && !scope) throw new Error(`--scope takes "stream" (a streams-only key); without it the key is a full one`);
-    const { key, username } = await deviceLogin(cfg.origin(), log, scope ? { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) } : undefined);
+    // Plain `login`: Versine first, then the browser (lib/login-versine.js). --github
+    // that didn't work goes straight to the browser.
+    if (!scope) {
+      // `--email a@b.c` / `--code 123456`: where Versine emails a code, and that code.
+      const versineOpts = { email: (opts.emails || [])[0], code: opts.code !== undefined ? String(opts.code).trim() : undefined };
+      let got;
+      try {
+        got = await signIn(log, { name: opts.name, versine: !opts.github, versineOpts });
+      } catch (e) {
+        if (e.code !== "EEMAILSENT") throw e;
+        // Waiting on the inbox, not a failure to retry: one line, and exit 2.
+        if (opts.json) out({ ok: false, code: "email_sent", message: e.message });
+        else log(`\n  ${e.message}\n`);
+        process.exitCode = 2;
+        return;
+      }
+      if (got.via === "versine") {
+        if (got.newAccount) log(`\n  Created your spacesheep account.`);
+        log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""} on "${got.machine}". Key saved to ${cfg.configPath()}`);
+        log(`  Publish with: npx -y spacesheep@latest deploy <folder or .html file>\n`);
+      } else {
+        log(`\n  ✓ Signed in${got.username ? ` as @${got.username}` : ""}. Key saved to ${cfg.configPath()}\n`);
+      }
+      if (opts.json) out({ ok: true, via: got.via, username: got.username || null, machine: got.machine || null, new_account: !!got.newAccount });
+      return;
+    }
+    const { key, username } = await deviceLogin(cfg.origin(), log, { scope, name: (opts.name || os.hostname().split(".")[0] || "machine").slice(0, 60) });
     cfg.writeConfig({ ...cfg.readConfig(), key, username, origin: process.env.SPACESHEEP_ORIGIN || undefined });
     log(`\n  ✓ Signed in${username ? ` as @${username}` : ""}. Key saved to ${cfg.configPath()}\n`);
   },
@@ -512,9 +545,10 @@ const commands = {
     const ins = require("../lib/install");
     const sub = opts._[0];
     if (sub === "install") return ins.run(opts, log, out);
+    if (sub === "add") return ins.add(opts, log, out);
     if (sub === "status") return ins.status(opts, out, log);
     if (sub === "uninstall") return ins.uninstall(opts, log, out);
-    throw new Error("usage: spacesheep mcp (the stdio server harnesses run) | mcp install | mcp status | mcp uninstall [--only …] [--dry-run]");
+    throw new Error("usage: spacesheep mcp (the stdio server harnesses run) | mcp add codex|claude | mcp install | mcp status | mcp uninstall [--only …] [--dry-run]");
   },
   async update() { return selfUpdate(log); },
   async memory(opts) {

@@ -10,7 +10,7 @@ Spacesheep hosts single-file web pages (dashboards, reports, docs, small apps) a
 built in. This CLI deploys a folder or an HTML file there in one command.
 
 ```bash
-npx spacesheep login          # sign in through the browser once
+npx spacesheep login          # sign in once: with no browser when it can, else a link to approve
 npx spacesheep deploy ./dist  # publish — prints the URL
 ```
 
@@ -20,6 +20,23 @@ to in the dashboard. If the folder now holds a different page (its `<title>` cha
 `deploy` stops rather than replace the old one: pass `--space <url>` to update it
 anyway, or `--new` to publish the page as a new space. GitHub Actions skips that check.
 
+## Connect one coding agent
+
+```bash
+npx spacesheep login          # sign in first
+npx spacesheep mcp add codex  # or: npx spacesheep mcp add claude
+```
+
+`mcp add` writes one `spacesheep` entry to that agent's config, signed in with the
+key `login` saved, so it needs no browser or OAuth: Codex runs this CLI's local MCP
+server (`spacesheep mcp`) from `$CODEX_HOME/config.toml` (else `~/.codex`), and Claude
+Code connects to `https://mcp.spacesheep.dev/mcp` from the active config only
+(`$CLAUDE_CONFIG_DIR/.claude.json` when that names a folder other than `~/.claude`,
+else `~/.claude.json`), with a headers helper that
+prints the key on each connect. Every other server and setting in the file stays as
+it was. A new session of the agent shows the tools. `--dry-run` shows what would
+change. A config it can't write (not plain JSON, say) fails with the reason and exit 1.
+
 ## Connect every coding agent on a machine at once
 
 ```bash
@@ -27,7 +44,8 @@ npx -y spacesheep@latest install
 ```
 
 One command per machine, however many harnesses it runs. It signs the machine in
-(once, in the browser, or with `--code ssc_…` / `--key ss_…` and no browser), then
+(once: with no browser when it can, else a link to approve, or with `--code ssc_…` /
+`--key ss_…`), then
 points every harness it finds at `spacesheep mcp`, a local stdio server that uses
 that one key: **Claude Code** (every account), **Codex**, **Gemini CLI**,
 **Antigravity**, **Cursor**, **Windsurf**, **VS Code** and **opencode**. It also
@@ -470,12 +488,13 @@ npx -y spacesheep@latest skills lint --json      # for CI: exits 1 when the fold
 
 | Command | What it does |
 |---|---|
-| `spacesheep login` | Browser sign-in; stores a key in `~/.config/spacesheep/config.json` |
+| `spacesheep login` | Sign in; stores a key in `~/.config/spacesheep/config.json`. Signs in with no browser when it can; otherwise prints a link to approve. `install` and `sessions install` sign in the same way |
 | `spacesheep login --code ssc_…` | Sign in with the one-time code in the prompt at [spacesheep.dev/start](https://spacesheep.dev/start): no browser, because copying it while signed in was the approval. Works once, for 30 minutes; mints this machine its own key, named after its hostname (or `--name`) |
 | `spacesheep login --github` | Sign in with no browser, as the GitHub account this machine's token belongs to (`gh` signed in, or `GH_TOKEN`). The token never leaves the machine: a one-time word goes into a secret gist, spacesheep reads who owns it, and the gist is deleted. Spaces published this way belong to the GitHub account until a person opens the claim link it prints. Falls back to the browser sign-in when it can't (no token, a token without the `gist` scope, or spacesheep hasn't switched it on) |
 | `spacesheep connect <ss_key> [name]` | Sign in with no browser. Mints this machine its own key, named after its hostname (or `name`), and stores that; the pasted key is never written to disk |
 | `spacesheep install` | Connect every coding harness on this machine (Claude Code, Codex, Gemini CLI, Antigravity, Cursor, Windsurf, VS Code, opencode) through this machine's one key, and install the `/sheep` skill. Options: `--code`, `--key`, `--only`, `--skip`, `--no-skill`, `--dry-run`, `--ssh host1,host2`, `--package <npm spec>` |
 | `spacesheep mcp` | The spacesheep MCP server over stdio, on this machine's key — what `install` points every harness at |
+| `spacesheep mcp add codex \| claude` | Connect one agent on the key `login` saved: one `spacesheep` entry in its config, no browser or OAuth. Sign in first; it never signs in itself |
 | `spacesheep mcp status \| uninstall` | Which harnesses go through it; take it out of them |
 | `spacesheep logout` | Forget the stored key |
 | `spacesheep whoami` | Who the current key belongs to |
@@ -539,9 +558,9 @@ newer version exists; `spacesheep update` installs it. Set
 
 The CLI is an ordinary [MCP](https://modelcontextprotocol.io) client of the same
 remote server that the Claude, ChatGPT and Gemini connectors use
-(`https://mcp.spacesheep.dev/mcp`). It has no dependencies and no server-side code
-of its own: `deploy` stages each file with a PUT, then calls the `deploy` tool with
-the staged hashes. Anything the tools can do, the CLI can do: the commands above
+(`https://mcp.spacesheep.dev/mcp`). It has no server-side code of its own:
+`deploy` stages each file with a PUT, then calls the `deploy` tool with the staged
+hashes. Anything the tools can do, the CLI can do: the commands above
 wrap the everyday ones, and `spacesheep call` runs any other tool by name.
 
 ## Requirements
