@@ -524,7 +524,7 @@ connected and they all keep working.
 `SPACESHEEP_KEY` in the environment wins over the stored login. That is how CI
 authenticates. Keys are created and revoked at <https://spacesheep.dev/settings>.
 
-`SPACESHEEP_AGENT_NAME` names the agent a deploy comes from, for a tool that runs
+`SPACESHEEP_AGENT_NAME` names the agent a deploy or a live status comes from, for a tool that runs
 agents for you (`Pointman · @editor`, `release bot`). The page shows it in place of
 the harness's name ("Claude Code"), which is still recorded.
 
