@@ -355,12 +355,11 @@ const commands = {
     log(`\n  ✓ ${r.is_update ? "Updated" : "Created"} ${r.url}`);
     // Every push says who can read it because of where it lives, team or personal.
     if (r.lives_in) log(`  ⌂ Lives in ${r.lives_in}${r.team_from && !r.is_update ? ` (team from ${r.team_from === "--team" ? "--team" : path.relative(process.cwd(), r.team_from) || ".spacesheep.json"})` : ""}`);
-    if (r.team_missed) log(`  ! ${r.team_missed}`);
     if (r.skill_missed) log(`  ! ${r.skill_missed}`);
     // Built on an older version: what landed since was merged in, line by line.
     if (r.merged) {
-      const m = r.merged, merged = m.merged || [], kept = m.kept || [];
-      log(`  ⇄ Merged with what was published since your version (${String(m.base_sha || "").slice(0, 12)} → ${String(m.server_sha || "").slice(0, 12)}): ${merged.length} file(s) merged${merged.length ? ` (${merged.slice(0, 5).join(", ")}${merged.length > 5 ? ", …" : ""})` : ""}, ${kept.length} kept as they are on the server. Read the page back before saying what it says. This folder doesn't have the server's part, so the next deploy from it merges that in again (spacesheep read ${r.uuid || "<space>"} -o <folder> brings it here).`);
+      const m = r.merged;
+      log(`  ⇄ Merged with what was published since your version (${m.base_sha ? `${String(m.base_sha).slice(0, 12)} → ` : ""}${String(r.sha || "").slice(0, 12)}): your files were merged line by line with the newer version${m.outcome === "replayed" ? " (a save landed while this one was saved)" : ""}. Read the page back before saying what it says. This folder doesn't have the server's part, so the next deploy from it merges that in again (spacesheep read ${r.uuid || "<space>"} -o <folder> brings it here).`);
     }
     if (r.replaced) log(`  ! Replaced the live version ${String(r.replaced).slice(0, 12)} on purpose (${r.base_latest ? "--base latest" : "--replace"}).`);
     if (r.team_unchanged) log(`  ! ${r.team_from === "--team" ? "--team names" : `${path.relative(process.cwd(), r.team_from || "") || ".spacesheep.json"} names`} a team this space isn't in. A deploy never moves a live space, so nothing moved: move it from the space's Share → Lives in, or check you are publishing the page you mean.`);

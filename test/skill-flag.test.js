@@ -18,7 +18,7 @@ function page() {
 async function run(opts, answer) {
   const sent = [];
   const client = { call: async (name, args) => {
-    if (name === "stage_begin") return { upload_url: "https://stage.example/u", plan: "pro", limits: { max_files: 12000 } };
+    if (name === "create_upload") return { upload: { upload_url: "https://stage.example/u" }, preflight: [], already_staged: [] };
     sent.push({ ...args });
     return answer(args);
   } };
@@ -29,7 +29,7 @@ async function run(opts, answer) {
   try { return { r: await deploy(client, page(), { noManifest: true, ...opts }, () => {}), sent }; }
   finally { global.fetch = realFetch; if (prev !== undefined) process.env.GITHUB_ACTIONS = prev; }
 }
-const ok = { uuid: "s-id", url: "https://spacesheep.dev/@y/s", sha: "v1" };
+const ok = { space: { id: "s-id", url: "https://spacesheep.dev/@y/s", head: { id: "v1" } } };
 
 test("--skill is sent as skill", async () => {
   const { r, sent } = await run({ skill: " @spacesheep/docs " }, () => ok);
