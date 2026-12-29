@@ -1,5 +1,5 @@
 "use strict";
-// A deploy names the version its files are built on (base_sha), so the server merges
+// A deploy names the version its files are built on (create_version's parent), so the server merges
 // what was published since instead of guessing whose the live version is.
 const test = require("node:test");
 const assert = require("node:assert");
@@ -12,6 +12,7 @@ process.env.SPACESHEEP_CONFIG_DIR = conf;
 const { deploy, clashWords } = require("../lib/deploy");
 const { savedBase, saveBase } = require("../lib/bases");
 const { read } = require("../lib/read");
+const { UPLOAD, PUBLISH, asAnswer, publishOf } = require("./publish-helpers");
 
 const ORIGIN = "https://mcp.example/mcp";
 function page(pin) {
@@ -27,9 +28,10 @@ async function run(dir, opts, answers, url = ORIGIN, upload = async () => ({ ok:
   const calls = [];
   const client = { url, call: async (name, args) => {
     calls.push([name, args]);
-    if (name === "stage_begin") return { upload_url: "https://stage.example/u", plan: "pro", limits: { max_files: 12000 } };
-    const a = answers[name];
-    return typeof a === "function" ? a(args) : a;
+    if (name === "create_upload") return UPLOAD;
+    const a = PUBLISH.has(name) ? answers.publish : answers[name];
+    const v = typeof a === "function" ? a(args) : a;
+    return PUBLISH.has(name) ? asAnswer(name, v) : v;
   } };
   const realFetch = global.fetch;
   global.fetch = upload;
@@ -37,7 +39,7 @@ async function run(dir, opts, answers, url = ORIGIN, upload = async () => ({ ok:
   delete process.env.GITHUB_ACTIONS;
   try {
     const r = await deploy(client, dir, opts, () => {});
-    return { r, calls, sent: (calls.find(([n]) => n === "deploy") || [])[1] };
+    return { r, calls, sent: publishOf(calls) };
   } catch (e) {
     e.calls = calls;
     throw e;
@@ -84,9 +86,9 @@ function fakeSpace(start) {
       blobs.set(sha, Buffer.from(init.body).toString("latin1"));
       return { ok: true, json: async () => ({ sha }) };
     },
-    deploy(args) {
+    publish(args) {
       const ours = Object.fromEntries(args.files.map((f) => [f.path, blobs.get(f.staged_sha)]));
-      const base = args.base_sha || head;
+      const base = args.parent || head;
       if (base === head) return published(put(ours));
       const b = versions.get(base), h = versions.get(head), out = {}, merged = [], kept = [];
       for (const p of new Set([...Object.keys(b), ...Object.keys(h), ...Object.keys(ours)])) {
@@ -100,6 +102,11 @@ function fakeSpace(start) {
     },
   };
 }
+/** A clash as create_version refuses it: ErrorInfo `conflict` with a violation on `parent`,
+ *  thrown by the client as lib/mcp.js throws an isError answer. */
+const doorClash = (message) => () => {
+  throw Object.assign(new Error(message), { code: "ETOOL", info: { code: "conflict", message, violations: [{ field: "parent", message: "conflict" }] }, refusal: { code: "conflict", message } });
+};
 /** A client reading `space`, with picks' get_file or, like main, without it. */
 const reader = (space, getFile = true) => ({ url: ORIGIN, call: async (n, a) => {
   if (n === "list_versions") return space.versions();
@@ -112,28 +119,28 @@ const body = (dir, ps) => fs.writeFileSync(path.join(dir, "index.html"), `<html>
 
 test("the first update sends no base; the next sends the sha the first was published as", async () => {
   const dir = page({ space: "sp-1" });
-  const one = await run(dir, {}, { deploy: published("aaa111") });
-  assert.equal(one.sent.base_sha, undefined);
+  const one = await run(dir, {}, { publish: published("aaa111") });
+  assert.equal(one.sent.parent, undefined);
   assert.equal(savedBase({ origin: ORIGIN, space: "sp-1", dir }), "aaa111");
-  const two = await run(dir, {}, { deploy: published("bbb222") });
-  assert.equal(two.sent.base_sha, "aaa111");
+  const two = await run(dir, {}, { publish: published("bbb222") });
+  assert.equal(two.sent.parent, "aaa111");
   assert.equal(savedBase({ origin: ORIGIN, space: "sp-1", dir }), "bbb222");
 });
 
 test("the saved base is this folder's on this server: another folder or server sends none", async () => {
   const dir = page({ space: "sp-1" });
-  await run(dir, {}, { deploy: published("ccc333") });
-  const other = await run(page({ space: "sp-1" }), {}, { deploy: published("ddd444") });
-  assert.equal(other.sent.base_sha, undefined);
-  const elsewhere = await run(dir, {}, { deploy: published("eee555") }, "http://127.0.0.1:8918/mcp");
-  assert.equal(elsewhere.sent.base_sha, undefined);
+  await run(dir, {}, { publish: published("ccc333") });
+  const other = await run(page({ space: "sp-1" }), {}, { publish: published("ddd444") });
+  assert.equal(other.sent.parent, undefined);
+  const elsewhere = await run(dir, {}, { publish: published("eee555") }, "http://127.0.0.1:8918/mcp");
+  assert.equal(elsewhere.sent.parent, undefined);
 });
 
 test("a new space is made with no base, and its sha is saved for the next update", async () => {
   const dir = page();
-  const { sent } = await run(dir, {}, { deploy: { uuid: "sp-new", url: "https://spacesheep.dev/@y/q3", sha: "fff666" } });
-  assert.equal(sent.base_sha, undefined);
-  assert.equal(sent.uuid, undefined);
+  const { sent } = await run(dir, {}, { publish: { uuid: "sp-new", url: "https://spacesheep.dev/@y/q3", sha: "fff666" } });
+  assert.equal(sent.parent, undefined);
+  assert.equal(sent.space, undefined);
   assert.equal(savedBase({ origin: ORIGIN, space: "sp-new", dir }), "fff666");
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".spacesheep.json"), "utf-8")).base_sha, undefined, "the committed pin holds no sha");
 });
@@ -144,10 +151,10 @@ test("--replace builds on the newest version, read just before, from today's too
     [{ id: "new999", label: "Edited in the browser" }, { id: "old111" }],
   ]) {
     const dir = page({ space: "sp-1" });
-    const { r, sent, calls } = await run(dir, { replace: true }, { list_versions: { versions }, deploy: published("ggg777") });
-    assert.equal(sent.base_sha, "new999");
+    const { r, sent, calls } = await run(dir, { replace: true }, { list_versions: { versions }, publish: published("ggg777") });
+    assert.equal(sent.parent, "new999");
     assert.deepEqual(calls.find(([n]) => n === "list_versions")[1], { uuid: "sp-1" });
-    assert.ok(calls.findIndex(([n]) => n === "list_versions") > calls.findIndex(([n]) => n === "stage_begin"), "read after the uploads, just before the deploy");
+    assert.ok(calls.findIndex(([n]) => n === "list_versions") > calls.findIndex(([n]) => n === "create_upload"), "read after the uploads, just before the deploy");
     assert.equal(r.replaced, "new999");
   }
 });
@@ -156,7 +163,7 @@ test("--replace that merged a save landing in between says merged, not replaced"
   const dir = page({ space: "sp-1" });
   const { r } = await run(dir, { replace: true }, {
     list_versions: { versions: [{ sha: "new999", latest: true }] },
-    deploy: published("hhh888", { merged: { base_sha: "new999", server_sha: "late000", merged: ["index.html"], kept: [] } }),
+    publish: published("hhh888", { merged: true }),
   });
   assert.equal(r.replaced, undefined);
   assert.equal(savedBase(at(dir)), "new999", "not the merged sha: this folder lacks the save that landed");
@@ -165,7 +172,7 @@ test("--replace that merged a save landing in between says merged, not replaced"
 test("a second deploy after a merge keeps the server's own file and lines", async () => {
   const space = fakeSpace({});
   const dir = page({ space: "sp-1" });
-  const answers = { deploy: (a) => space.deploy(a) };
+  const answers = { publish: (a) => space.publish(a) };
   const go = () => run(dir, {}, answers, ORIGIN, space.upload);
   body(dir, ["A", "B", "C"]);
   await go();
@@ -174,14 +181,14 @@ test("a second deploy after a merge keeps the server's own file and lines", asyn
   space.edit((t) => { t["notes.html"] = "theirs"; t["index.html"] = t["index.html"].replace("<p>C</p>", "<p>C, theirs</p>"); });
   body(dir, ["A, mine", "B", "C"]);
   const two = await go();
-  assert.deepEqual([two.sent.base_sha, two.r.merged.merged, two.r.merged.kept], [built, ["index.html"], ["notes.html"]]);
+  assert.deepEqual([two.sent.parent, two.r.outcome, two.r.merged.base_sha], [built, "merged", built]);
   // The next deploy from the same folder, which still lacks notes.html and their line.
   body(dir, ["A, mine", "B, mine", "C"]);
   const three = await go();
   const live = space.files();
   assert.equal(live["notes.html"], "theirs", "the server's own file survives the second deploy");
   assert.match(live["index.html"], /<p>A, mine<\/p>\n<p>B, mine<\/p>\n<p>C, theirs<\/p>/, "their line survives beside mine");
-  assert.equal(three.sent.base_sha, built);
+  assert.equal(three.sent.parent, built);
   assert.ok(three.r.merged, "merged again, not replaced");
   assert.equal(savedBase(at(dir)), built);
   // The server's part brought here with read -o, as the merge line says: the folder is
@@ -191,10 +198,10 @@ test("a second deploy after a merge keeps the server's own file and lines", asyn
   assert.equal(fs.readFileSync(path.join(dir, "notes.html"), "utf-8"), "theirs");
   assert.equal(savedBase(at(dir)), live9);
   const four = await go();
-  assert.deepEqual([four.sent.base_sha, four.r.merged], [live9, undefined]);
+  assert.deepEqual([four.sent.parent, four.r.merged], [live9, undefined]);
   assert.deepEqual(space.files(), live);
   const five = await go();
-  assert.equal(five.sent.base_sha, four.r.sha);
+  assert.equal(five.sent.parent, four.r.sha);
 });
 
 test("after read <link> -o, ten deploys in a row build on the last, whichever name the space is given", async () => {
@@ -206,8 +213,8 @@ test("after read <link> -o, ten deploys in a row build on the last, whichever na
   for (const [i, name] of names.entries()) {
     const before = space.head;
     body(dir, [`A, edit ${i + 1}`, "B", "C"]);
-    const { sent, r } = await run(dir, name ? { space: name } : {}, { deploy: (a) => space.deploy(a) }, ORIGIN, space.upload);
-    assert.equal(sent.base_sha, before, `deploy ${i + 1} (${name || "the pin"}) builds on the version before it`);
+    const { sent, r } = await run(dir, name ? { space: name } : {}, { publish: (a) => space.publish(a) }, ORIGIN, space.upload);
+    assert.equal(sent.parent, before, `deploy ${i + 1} (${name || "the pin"}) builds on the version before it`);
     assert.equal(r.merged, undefined);
   }
   assert.match(space.files()["index.html"], /<p>A, edit 10<\/p>/);
@@ -224,14 +231,14 @@ test("read by link, deploy, someone saves, read again by @handle/slug: the pinne
     const link = "https://spacesheep.dev/@y/q3";
     await read(reader(space), link, { dir });
     body(dir, ["A first", "B", "C"]);
-    await run(dir, { space: link }, { deploy: (a) => space.deploy(a) }, ORIGIN, space.upload);
+    await run(dir, { space: link }, { publish: (a) => space.publish(a) }, ORIGIN, space.upload);
     space.edit((t) => { t["index.html"] = t["index.html"].replace("A first", "A server"); });
     const readHead = space.head;
     await read(reader(space), again, { dir });
     body(dir, ["A after read", "B", "C"]);
     // A stale base (the deploy's v2) clashes on line 2 here, though the edit was made on v3.
-    const { sent, r } = await run(dir, {}, { deploy: (a) => space.deploy(a) }, ORIGIN, space.upload);
-    assert.equal(sent.base_sha, readHead, `a deploy uses the version just read through ${again}`);
+    const { sent, r } = await run(dir, {}, { publish: (a) => space.publish(a) }, ORIGIN, space.upload);
+    assert.equal(sent.parent, readHead, `a deploy uses the version just read through ${again}`);
     assert.equal(r.merged, undefined);
     assert.match(space.files()["index.html"], /<p>A after read<\/p>/);
   }
@@ -243,8 +250,8 @@ test("read by link on a server that names the id: a deploy by the id builds on t
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ss-base-id-"));
   await read(named(space, "sp-1"), "https://spacesheep.dev/@y/q3", { dir });
   body(dir, ["A, mine", "B, before", "C"]);
-  const { sent, r } = await run(dir, { space: "sp-1" }, { deploy: (a) => space.deploy(a) }, ORIGIN, space.upload);
-  assert.equal(sent.base_sha, "v2");
+  const { sent, r } = await run(dir, { space: "sp-1" }, { publish: (a) => space.publish(a) }, ORIGIN, space.upload);
+  assert.equal(sent.parent, "v2");
   assert.equal(r.merged, undefined);
 });
 
@@ -256,11 +263,11 @@ test("a newer read of another space into the folder is not this space's base", a
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ss-base-two-"));
   await read(reader(space), "https://spacesheep.dev/@y/q3", { dir });
   body(dir, ["A first", "B", "C"]);
-  await run(dir, { space: "https://spacesheep.dev/@y/q3" }, { deploy: (a) => space.deploy(a) }, ORIGIN, space.upload);
+  await run(dir, { space: "https://spacesheep.dev/@y/q3" }, { publish: (a) => space.publish(a) }, ORIGIN, space.upload);
   await read(named(other, "sp-2"), "@z/other", { dir });
   body(dir, ["A again", "B", "C"]);
-  const { sent } = await run(dir, { space: "sp-1" }, { deploy: (a) => space.deploy(a) }, ORIGIN, space.upload);
-  assert.equal(sent.base_sha, "v2", "sp-1's own last version, not sp-2's v3 read later");
+  const { sent } = await run(dir, { space: "sp-1" }, { publish: (a) => space.publish(a) }, ORIGIN, space.upload);
+  assert.equal(sent.parent, "v2", "sp-1's own last version, not sp-2's v3 read later");
   assert.equal(savedBase({ origin: ORIGIN, space: "@z/other", dir }), "v3");
   assert.equal(savedBase({ origin: ORIGIN, space: "sp-2", dir }), "v3");
 });
@@ -286,8 +293,8 @@ test("a base an older CLI kept under the link as typed is still found", async ()
   const all = fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, "utf-8")) : {};
   all[`${ORIGIN} https://spacesheep.dev/@y/q3/ ${path.resolve(dir)}`] = { sha: "old111", at: "2026-11-01T00:00:00.000Z" };
   fs.writeFileSync(store, JSON.stringify(all));
-  const { sent } = await run(dir, {}, { deploy: published("new222") });
-  assert.equal(sent.base_sha, "old111");
+  const { sent } = await run(dir, {}, { publish: published("new222") });
+  assert.equal(sent.parent, "old111");
   assert.equal(savedBase({ origin: ORIGIN, space: "@y/q3", dir }), "new222");
 });
 
@@ -301,8 +308,8 @@ test("a second writer reads the page, changes it and deploys with no sha: merged
   // Meanwhile the first writer changes another line.
   space.edit((t) => { t["index.html"] = t["index.html"].replace("<p>A</p>", "<p>A, first</p>"); });
   body(dir, ["A", "B, second", "C"]);
-  const { sent, r } = await run(dir, { space: "sp-1" }, { deploy: (a) => space.deploy(a) }, ORIGIN, space.upload);
-  assert.equal(sent.base_sha, "v1");
+  const { sent, r } = await run(dir, { space: "sp-1" }, { publish: (a) => space.publish(a) }, ORIGIN, space.upload);
+  assert.equal(sent.parent, "v1");
   assert.ok(r.merged);
   assert.match(space.files()["index.html"], /<p>A, first<\/p>\n<p>B, second<\/p>\n<p>C<\/p>/);
 });
@@ -315,8 +322,8 @@ test("read -o of a page with an image: whole through get_file, then a plain depl
   assert.ok(fs.readFileSync(path.join(dir, "logo.png")).equals(PNG), "the image byte for byte");
   assert.equal(savedBase(at(dir)), "v1");
   fs.writeFileSync(path.join(dir, "index.html"), "<p>A, mine</p>\n");
-  const { sent } = await run(dir, { space: "sp-1" }, { deploy: (a) => space.deploy(a) }, ORIGIN, space.upload);
-  assert.equal(sent.base_sha, "v1");
+  const { sent } = await run(dir, { space: "sp-1" }, { publish: (a) => space.publish(a) }, ORIGIN, space.upload);
+  assert.equal(sent.parent, "v1");
   assert.ok(Buffer.from(space.files()["logo.png"], "latin1").equals(PNG), "the live image is unchanged");
   assert.equal(space.files()["index.html"], "<p>A, mine</p>\n");
 });
@@ -326,7 +333,7 @@ test("read -o of a page with an image on a server without get_file: nothing writ
   const dir = page({ space: "sp-1" });
   fs.writeFileSync(path.join(dir, "logo.png"), PNG);
   const before = Object.fromEntries(fs.readdirSync(dir).map((f) => [f, fs.readFileSync(path.join(dir, f))]));
-  await run(dir, {}, { deploy: published("old000") });
+  await run(dir, {}, { publish: published("old000") });
   await assert.rejects(read(reader(space, false), "sp-1", { dir }), (e) => {
     assert.match(e.message, /^logo\.png can't be read byte for byte \(read_space returns files as text, and this server can't send it whole\), so nothing was written to .* and no version was saved for it\.$/);
     return true;
@@ -354,85 +361,71 @@ test("read -o as a viewer reads the live page with no base: viewers can't list v
 
 test("after a kept-base merge, a clash says the folder lacks the merged part, keeping both first", async () => {
   const dir = page({ space: "sp-1" });
-  await run(dir, {}, { deploy: published("one111") });
-  await run(dir, {}, { deploy: published("two222", { merged: { base_sha: "one111", server_sha: "srv000", merged: ["index.html"], kept: [] } }) });
-  const clash = { error: "conflict", message: "These parts changed on both sides.", conflicts: [{ path: "index.html", why: "both_changed", lines: [[3, 4]] }], base_sha: "one111", server_sha: "two222" };
-  await assert.rejects(run(dir, {}, { deploy: clash }), (e) => {
+  await run(dir, {}, { publish: published("one111") });
+  await run(dir, {}, { publish: published("two222", { merged: true }) });
+  const clash = doorClash("The space has a newer version (two222), and it changed the same lines as your index.html. Nothing changed.");
+  await assert.rejects(run(dir, {}, { publish: clash }), (e) => {
     assert.match(e.message, /This folder's last deploy was merged with changes made on the server \(into two222\), and this folder doesn't have them/);
     assert.ok(e.message.indexOf("To keep both") < e.message.indexOf("--replace"), "keeping both comes first");
     return true;
   });
 });
 
-test("a merge on the server's own guess of the base keeps that base", async () => {
+test("a merge with no base named holds the folder: no deploy from it until it names one", async () => {
+  // create_version answers `merged`, not which of this caller's versions the server built on.
   const dir = page({ space: "sp-1" });
-  const { sent } = await run(dir, {}, { deploy: published("mmm222", { base_inferred: { base_sha: "own111" }, merged: { base_sha: "own111", server_sha: "srv111", merged: [], kept: ["notes.html"] } }) });
-  assert.equal(sent.base_sha, undefined);
-  assert.equal(savedBase(at(dir)), "own111");
-  const next = await run(dir, {}, { deploy: published("nnn333") });
-  assert.equal(next.sent.base_sha, "own111");
-});
-
-test("a merge with no base known holds the folder: no deploy from it until it names one", async () => {
-  const dir = page({ space: "sp-1" });
-  await run(dir, {}, { deploy: published("ppp444", { merged: { merged: ["index.html"], kept: [] } }) });
+  const first = await run(dir, {}, { publish: published("ppp444", { merged: true }) });
+  assert.equal(first.sent.parent, undefined);
   assert.equal(savedBase(at(dir)), null);
-  await assert.rejects(run(dir, {}, { deploy: published("qqq555") }), (e) => {
+  await assert.rejects(run(dir, {}, { publish: published("qqq555") }), (e) => {
     assert.match(e.message, /merged with changes made on the server, into version ppp444/);
     assert.match(e.message, /spacesheep read sp-1 -o <folder>, put your changes in, then spacesheep deploy <folder> --space sp-1/);
     assert.match(e.message, /erasing them: --replace\.$/);
     assert.equal(e.calls.length, 0, "nothing uploaded or deployed");
     return true;
   });
-  const { sent } = await run(dir, { base: "ppp444" }, { deploy: published("rrr666") });
-  assert.equal(sent.base_sha, "ppp444");
-  const after = await run(dir, {}, { deploy: published("sss777") });
-  assert.equal(after.sent.base_sha, "rrr666");
+  const { sent } = await run(dir, { base: "ppp444" }, { publish: published("rrr666") });
+  assert.equal(sent.parent, "ppp444");
+  const after = await run(dir, {}, { publish: published("sss777") });
+  assert.equal(after.sent.parent, "rrr666");
 });
 
 test("--replace with no version to read, or on a new space, deploys nothing", async () => {
   await assert.rejects(run(page({ space: "sp-1" }), { replace: true }, { list_versions: "This space's version history is readable only by its owner and editors." }),
-    (e) => /none came back: This space's version history/.test(e.message) && !e.calls.some(([n]) => n === "deploy"));
+    (e) => /none came back: This space's version history/.test(e.message) && !e.calls.some(([n]) => PUBLISH.has(n)));
   await assert.rejects(run(page(), { replace: true }, {}), (e) => /--replace is for updating a space/.test(e.message) && e.calls.length === 0);
   await assert.rejects(run(page({ space: "sp-1" }), { replace: true, base: "abc" }, {}), (e) => /pass one/.test(e.message) && e.calls.length === 0);
 });
 
 test("--base sends that sha, over the saved one", async () => {
   const dir = page({ space: "sp-1" });
-  await run(dir, {}, { deploy: published("iii999") });
-  const { sent } = await run(dir, { base: "live123" }, { deploy: published("jjj000") });
-  assert.equal(sent.base_sha, "live123");
+  await run(dir, {}, { publish: published("iii999") });
+  const { sent } = await run(dir, { base: "live123" }, { publish: published("jjj000") });
+  assert.equal(sent.parent, "live123");
 });
 
 test("a short --base is the one version whose id starts with it, or nothing is deployed", async () => {
   const versions = { versions: [{ id: "4b2d9e01c3aa" }, { id: "4b2d00000000" }, { sha: "c0803990ca36" }] };
   const dir = page({ space: "sp-1" });
   for (const [given, full] of [["4b2d9e0", "4b2d9e01c3aa"], ["C0803", "c0803990ca36"]]) {
-    const { sent, calls } = await run(dir, { base: given }, { list_versions: versions, deploy: published("kkk000") });
-    assert.equal(sent.base_sha, full);
+    const { sent, calls } = await run(dir, { base: given }, { list_versions: versions, publish: published("kkk000") });
+    assert.equal(sent.parent, full);
     assert.deepEqual(calls[0], ["list_versions", { uuid: "sp-1" }]);
   }
-  const whole = await run(dir, { base: "4b2d00000000" }, { list_versions: () => assert.fail("a whole id needs no listing"), deploy: published("lll000") });
-  assert.equal(whole.sent.base_sha, "4b2d00000000");
+  const whole = await run(dir, { base: "4b2d00000000" }, { list_versions: () => assert.fail("a whole id needs no listing"), publish: published("lll000") });
+  assert.equal(whole.sent.parent, "4b2d00000000");
   await assert.rejects(run(dir, { base: "4b2d" }, { list_versions: versions }), (e) => /is the start of 2 versions \(4b2d9e01c3aa, 4b2d00000000\): give more of it\. Nothing was deployed\.$/.test(e.message) && e.calls.length === 1);
   await assert.rejects(run(dir, { base: "abcdef" }, { list_versions: versions }), (e) => /is the start of none of this space's newest versions/.test(e.message) && e.calls.length === 1);
 });
 
-test("a clash says the live sha, the parts, and how to go on, and saves nothing", async () => {
+test("a clash says the server's words and how to go on, and saves nothing", async () => {
   const dir = page({ space: "sp-1" });
-  await run(dir, {}, { deploy: published("kkk111") });
-  const clash = {
-    error: "conflict",
-    message: "This space was updated on the server since your base version, and these parts changed on both sides, so nothing was deployed.",
-    conflicts: [{ path: "index.html", why: "both_changed", lines: [[3, 3], [7, 9]] }, { path: "logo.png", why: "not_text" }],
-    base_sha: "kkk111",
-    server_sha: "srv222",
-  };
-  await assert.rejects(run(dir, {}, { deploy: clash }), (e) => {
-    assert.match(e.message, /deploy refused — conflict: This space was updated/);
-    assert.match(e.message, /live version: srv222 \(yours was built on kkk111\)/);
-    assert.match(e.message, /index\.html: changed on both sides \(lines 3, 7-9\)/);
-    assert.match(e.message, /logo\.png: can't be merged \(not text\)/);
+  await run(dir, {}, { publish: published("kkk111") });
+  const clash = doorClash("The space has a newer version (srv222), and it changed the same lines as your index.html, logo.png. Nothing changed. Read it again, keep both changes there, then send srv222 as parent.");
+  await assert.rejects(run(dir, {}, { publish: clash }), (e) => {
+    assert.match(e.message, /^The space has a newer version \(srv222\), and it changed the same lines as your index\.html, logo\.png/);
+    assert.equal(e.refusal.code, "conflict");
+    assert.equal(e.space, "sp-1");
     assert.match(e.message, /To keep both: spacesheep read sp-1 -o <folder>, put your changes in, then spacesheep deploy <folder> --space sp-1\n/);
     assert.match(e.message, /To publish yours over the live version, erasing the changes made there: spacesheep deploy .* --replace$/);
     assert.ok(e.message.indexOf("To keep both") < e.message.indexOf("--replace"), "keeping both comes first");
@@ -454,7 +447,7 @@ test("no_base, today's JSON and a door's ErrorInfo alike, gives the way that kee
     const door = Object.assign(new Error("A save needs its parent: the live version was published by ana@x.com (srv333)."), {
       code: "ETOOL", info: { code: "conflict", message: "…", violations: [{ field: "parent", message: why }] },
     });
-    await assert.rejects(run(dir, {}, { deploy: () => { throw door; } }), (e) => {
+    await assert.rejects(run(dir, {}, { publish: () => { throw door; } }), (e) => {
       const lines = e.message.split("\n  ");
       if (why === "no_base") {
         assert.match(lines[0], /^this folder has no version of sp-1 to build on, .* To keep both: spacesheep read sp-1 -o <folder>, put your changes in, then spacesheep deploy <folder> --space sp-1$/);
@@ -473,6 +466,6 @@ test("no_base, today's JSON and a door's ErrorInfo alike, gives the way that kee
     { code: "aborted", message: "over quota", violations: [{ field: "files", message: "too_many" }] },
   ]) {
     const other = Object.assign(new Error("over quota"), { code: "ETOOL", info });
-    await assert.rejects(run(dir, {}, { deploy: () => { throw other; } }), (e) => e.message === "over quota");
+    await assert.rejects(run(dir, {}, { publish: () => { throw other; } }), (e) => e.message === "over quota");
   }
 });

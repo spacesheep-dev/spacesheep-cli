@@ -5,6 +5,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { deploy, teamFor } = require("../lib/deploy");
+const { UPLOAD, PUBLISH, asAnswer, publishOf } = require("./publish-helpers");
 
 // Which team a page goes to (spacesheep.dev space-team.ts). A team is an audience,
 // so it is only ever one that was named: --team, the folder's pin, or a repo's
@@ -41,14 +42,14 @@ async function run(dir, opts, answer) {
   const calls = [];
   const client = { call: async (name, args) => {
     calls.push([name, args]);
-    if (name === "stage_begin") return { upload_url: "https://stage.example/u", plan: "pro", limits: { max_files: 12000 } };
-    return answer;
+    if (name === "create_upload") return UPLOAD;
+    return PUBLISH.has(name) ? asAnswer(name, answer) : null;
   } };
   const realFetch = global.fetch;
   global.fetch = async () => ({ ok: true, json: async () => ({ sha: "s1" }) });
   const prev = process.env.GITHUB_ACTIONS;
   delete process.env.GITHUB_ACTIONS;
-  try { const r = await deploy(client, dir, opts, () => {}); return { r, sent: calls.find(([n]) => n === "deploy")[1] }; }
+  try { const r = await deploy(client, dir, opts, () => {}); return { r, calls, sent: publishOf(calls) }; }
   finally { global.fetch = realFetch; if (prev !== undefined) process.env.GITHUB_ACTIONS = prev; }
 }
 
@@ -65,6 +66,8 @@ test("a new page from a repo with a team is sent with it, and the pin keeps wher
   assert.equal(sent.team, "Acme");
   assert.equal(sent.team_access, "edit");
   assert.equal(r.team_from, path.join(repo, ".spacesheep.json"));
+  assert.deepEqual(r.team, { id: "team-acme", name: "Acme" });
+  assert.equal(r.lives_in, "Acme: its members can view and edit it.");
   const pin = JSON.parse(fs.readFileSync(path.join(page, ".spacesheep.json"), "utf-8"));
   assert.deepEqual(pin.team, { id: "team-acme", name: "Acme" });
   assert.equal(pin.space, "new-id");
@@ -80,9 +83,19 @@ test("--no-team sends none, and a personal answer leaves no team in the pin", as
   assert.equal(pin.team, undefined);
 });
 
-test("a server that doesn't know team is caught, not trusted", async () => {
-  const page = tmp("old-server");
-  write(page, "index.html", "<html><head><title>O</title></head><body>o</body></html>");
-  const { r } = await run(page, { team: "Acme" }, { uuid: "o-id", url: "https://spacesheep.dev/@y/o" });
-  assert.match(r.team_missed, /published as a personal space, not for "Acme"/);
+test("an update never moves a space: no team is sent, and a folder naming another team is told so", async () => {
+  const page = tmp("update");
+  write(page, "index.html", "<html><head><title>U</title></head><body>u</body></html>");
+  write(page, ".spacesheep.json", { space: "u-id", team: { id: "team-acme", name: "Acme" } });
+  const there = await run(page, {}, { uuid: "u-id", url: "https://spacesheep.dev/@y/u", sha: "v2", team: { id: "team-acme", name: "Acme" } });
+  assert.equal(there.calls.find(([n]) => PUBLISH.has(n))[0], "create_version");
+  assert.equal(there.sent.team, undefined);
+  assert.equal(there.r.team_unchanged, undefined, "it lives in the team the pin names");
+  const moved = await run(page, { team: "Design" }, { uuid: "u-id", url: "https://spacesheep.dev/@y/u", sha: "v3", team: { id: "team-acme", name: "Acme" } });
+  assert.equal(moved.sent.team, undefined);
+  assert.equal(moved.r.team_unchanged, true);
+  assert.ok(!moved.calls.some(([n]) => n === "update_space"), "nothing is moved");
+  const personal = await run(page, { team: "Acme" }, { uuid: "u-id", url: "https://spacesheep.dev/@y/u", sha: "v4" });
+  assert.equal(personal.r.team_unchanged, true);
+  assert.match(personal.r.lives_in, /^Personal: in no team/);
 });

@@ -50,14 +50,15 @@ test("--new publishes a new space from a pinned folder and re-pins it to the new
   const calls = [];
   const client = { call: async (name, args) => {
     calls.push([name, args]);
-    if (name === "stage_begin") return { upload_url: "https://stage.example/u", plan: "pro", limits: { max_files: 12000 } };
-    return { uuid: "new-id", url: "https://spacesheep.dev/@y/et-soc1-hot-line" };
+    if (name === "create_upload") return { upload: { upload_url: "https://stage.example/u" }, preflight: [], already_staged: [] };
+    return { space: { id: "new-id", url: "https://spacesheep.dev/@y/et-soc1-hot-line", head: { id: "v1" } } };
   } };
   const realFetch = global.fetch;
   global.fetch = async () => ({ ok: true, json: async () => ({ sha: "s1" }) });
   try { await deploy(client, dir, { new: true }, () => {}); } finally { global.fetch = realFetch; }
-  const sent = calls.find(([n]) => n === "deploy")[1];
-  assert.equal(sent.uuid, undefined);
+  const [tool, sent] = calls.find(([n]) => n === "create_space" || n === "create_version");
+  assert.equal(tool, "create_space");
+  assert.equal(sent.space, undefined);
   assert.equal(sent.title, "ET-SoC1 hot line");
   const pin = JSON.parse(fs.readFileSync(path.join(dir, ".spacesheep.json"), "utf-8"));
   assert.deepEqual({ space: pin.space, url: pin.url, page_title: pin.page_title }, { space: "new-id", url: "https://spacesheep.dev/@y/et-soc1-hot-line", page_title: "ET-SoC1 hot line" });
@@ -72,12 +73,12 @@ test("in GitHub Actions a retitled site still deploys to its committed pin", asy
   const calls = [];
   const client = { call: async (name, args) => {
     calls.push([name, args]);
-    if (name === "stage_begin") return { upload_url: "https://stage.example/u", plan: "pro", limits: { max_files: 12000 } };
-    return { uuid: "site-id", url: "https://spacesheep.dev/@y/docs" };
+    if (name === "create_upload") return { upload: { upload_url: "https://stage.example/u" }, preflight: [], already_staged: [] };
+    return { version: { id: "v2" }, space: { id: "site-id", url: "https://spacesheep.dev/@y/docs" }, outcome: "saved" };
   } };
   const realFetch = global.fetch, prev = process.env.GITHUB_ACTIONS;
   global.fetch = async () => ({ ok: true, json: async () => ({ sha: "s1" }) });
   process.env.GITHUB_ACTIONS = "true";
   try { await deploy(client, dir, {}, () => {}); } finally { global.fetch = realFetch; if (prev === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = prev; }
-  assert.equal(calls.find(([n]) => n === "deploy")[1].uuid, "site-id");
+  assert.deepEqual(calls.find(([n]) => n === "create_version")[1].space, "site-id");
 });
