@@ -17,6 +17,7 @@ const { deploy, stagedSha, writerOf } = require("../lib/deploy");
 const { savedBase } = require("../lib/bases");
 const { McpClient } = require("../lib/mcp");
 const refusals = require("../lib/refusals");
+const { UPLOAD, PUBLISH, asAnswer, publishOf } = require("./publish-helpers");
 
 const ORIGIN = "https://mcp.example/mcp";
 const SPACE = "11111111-2222-4333-8444-555555555555";
@@ -35,10 +36,11 @@ async function run(dir, opts, answers, env = {}) {
   const calls = [];
   const client = { url: ORIGIN, call: async (name, args) => {
     calls.push([name, args]);
-    if (name === "stage_begin") return { upload_url: "https://stage.example/u", plan: "pro", limits: { max_files: 12000 } };
-    const a = answers[name];
+    if (name === "create_upload") return UPLOAD;
+    const a = PUBLISH.has(name) ? answers.publish : answers[name];
     if (a === undefined) throw new Error(`Tool ${name} not found`);
-    return typeof a === "function" ? a(args) : a;
+    const v = typeof a === "function" ? a(args) : a;
+    return PUBLISH.has(name) ? asAnswer(name, v) : v;
   } };
   const realFetch = global.fetch;
   global.fetch = async () => ({ ok: true, json: async () => ({ sha: "staged1" }) });
@@ -48,7 +50,7 @@ async function run(dir, opts, answers, env = {}) {
   const names = () => calls.map(([n]) => n);
   try {
     const r = await deploy(client, dir, opts, () => {});
-    return { r, calls, names: names(), sent: (calls.find(([n]) => n === "deploy") || [])[1] };
+    return { r, calls, names: names(), sent: publishOf(calls) };
   } catch (e) {
     e.calls = calls;
     e.names = names();
@@ -70,7 +72,7 @@ const filesOf = (entries) => ({ files: entries.map(([p, c]) => ({ path: p, stage
 test("no base, live version by another session, different files: stops before any upload, naming who and the three ways on", async () => {
   const dir = page();
   await assert.rejects(run(dir, { space: SPACE }, { list_versions: byOther(), list_files: filesOf([["index.html", "<html>theirs</html>"]]) }, ME), (e) => {
-    assert.deepEqual(e.names, ["list_versions", "list_files"], "no stage_begin, no upload, no deploy");
+    assert.deepEqual(e.names, ["list_versions", "list_files"], "no create_upload, no upload, no publish");
     assert.match(e.message, /^The live version \(live22222222\) was published by another session \(Claude Code on mac-2, session sess-other\)/);
     assert.match(e.message, /Pull it first with `spacesheep read 11111111-2222-4333-8444-555555555555 -o <dir>` and merge/);
     assert.match(e.message, /--base <sha>/);
@@ -89,7 +91,7 @@ test("another account's or the browser's version counts as someone else too", as
     [{ sha: "live22222222", latest: true, via: "viewer" }, "Shepherd"],
   ]) {
     await assert.rejects(run(page(), { space: SPACE }, { list_versions: { versions: [row] }, list_files: filesOf([["index.html", "x"]]) }, ME),
-      (e) => e.message.includes(`published by ${who},`) && !e.names.includes("deploy"));
+      (e) => e.message.includes(`published by ${who},`) && !e.names.some((n) => PUBLISH.has(n)));
   }
 });
 
@@ -105,15 +107,18 @@ test("no base, and the same files are live: nothing is deployed, and the folder 
   assert.equal(pinOf(dir).space, SPACE);
   // The next deploy (changed files) names it, with no look first.
   fs.writeFileSync(path.join(dir, "index.html"), HTML.replace("q3", "q3, again"));
-  const next = await run(dir, {}, { deploy: published("next33333333") }, ME);
-  assert.equal(next.sent.base_sha, "live22222222");
+  const next = await run(dir, {}, { publish: published("next33333333") }, ME);
+  assert.equal(next.sent.parent, "live22222222");
   assert.ok(!next.names.includes("list_versions"));
 });
 
 test("the same files with new metadata go out, built on the live version", async () => {
-  const { sent } = await run(page(), { space: SPACE, title: "Q3 final" }, { list_versions: byOther(), list_files: filesOf([["index.html", HTML]]), deploy: published("meta44444444") }, ME);
-  assert.equal(sent.base_sha, "live22222222");
-  assert.equal(sent.title, "Q3 final");
+  const renamed = { space: { id: SPACE, url: "https://spacesheep.dev/@y/q3", title: "Q3 final" } };
+  const { sent, calls, r } = await run(page(), { space: SPACE, title: "Q3 final" }, { list_versions: byOther(), list_files: filesOf([["index.html", HTML]]), publish: published("meta44444444"), update_space: renamed }, ME);
+  assert.equal(sent.parent, "live22222222");
+  assert.equal(sent.title, undefined, "create_version takes no title");
+  assert.deepEqual(calls.slice(-2), [["update_space", { space: SPACE, title: "Q3 final" }], ["update_space", { space: SPACE, slug: "Q3 final" }]], "a new title moves the address with it");
+  assert.equal(r.space.title, "Q3 final");
 });
 
 test("the server's own guess goes on as before: this session wrote the head or an older version, or nothing can be told", async () => {
@@ -130,13 +135,13 @@ test("the server's own guess goes on as before: this session wrote the head or a
     "This space's version history is readable only by its owner and editors.",
     { versions: [{ id: "live22222222" }] },
   ]) {
-    const { sent, names } = await run(page(), { space: SPACE }, { list_versions: versions, list_files: filesOf([["index.html", "<html>theirs</html>"]]), deploy: published("go5555555555") }, ME);
-    assert.equal(sent.base_sha, undefined, JSON.stringify(versions));
+    const { sent, names } = await run(page(), { space: SPACE }, { list_versions: versions, list_files: filesOf([["index.html", "<html>theirs</html>"]]), publish: published("go5555555555") }, ME);
+    assert.equal(sent.parent, undefined, JSON.stringify(versions));
     assert.ok(!names.includes("list_files"), "no file listing when the writer can't be told apart");
   }
   // The live files can't be listed (an older server): the server decides.
-  const { sent } = await run(page(), { space: SPACE }, { list_versions: byOther(), deploy: published("go6666666666") }, ME);
-  assert.equal(sent.base_sha, undefined);
+  const { sent } = await run(page(), { space: SPACE }, { list_versions: byOther(), publish: published("go6666666666") }, ME);
+  assert.equal(sent.parent, undefined);
 });
 
 test("writerOf goes by the session, the server's way", () => {
@@ -150,29 +155,29 @@ test("writerOf goes by the session, the server's way", () => {
 
 test("a pin's deployed_sha (the /sheep skill's .spacesheep.json) is the base, and is kept current", async () => {
   const dir = page({ uuid: SPACE, slug: "q3", org: null, deployed_sha: "5c111111111a", deployed_at: "2026-11-01T00:00:00Z" });
-  const one = await run(dir, {}, { deploy: published("c2222222222a") }, ME);
-  assert.equal(one.sent.uuid, SPACE, "the skill's uuid pins the space");
-  assert.equal(one.sent.base_sha, "5c111111111a");
+  const one = await run(dir, {}, { publish: published("c2222222222a") }, ME);
+  assert.equal(one.sent.space, SPACE, "the skill's uuid pins the space");
+  assert.equal(one.sent.parent, "5c111111111a");
   assert.ok(!one.names.includes("list_versions"), "a base is named: no look first");
   assert.equal(pinOf(dir).deployed_sha, "c2222222222a");
   assert.equal(pinOf(dir).uuid, SPACE);
   // The skill publishes again later and writes a newer deployed_sha: that one is the base.
   fs.writeFileSync(path.join(dir, ".spacesheep.json"), JSON.stringify({ ...pinOf(dir), deployed_sha: "5c333333333a", deployed_at: "2099-01-01T00:00:00Z" }));
-  const two = await run(dir, {}, { deploy: published("c4444444444a") }, ME);
-  assert.equal(two.sent.base_sha, "5c333333333a");
+  const two = await run(dir, {}, { publish: published("c4444444444a") }, ME);
+  assert.equal(two.sent.parent, "5c333333333a");
   // Merged: the pin keeps the version the merge was built on, as bases.json does.
-  const three = await run(dir, {}, { deploy: published("e5555555555a", { merged: { base_sha: "c4444444444a", server_sha: "x", merged: ["index.html"], kept: [] } }) }, ME);
-  assert.equal(three.sent.base_sha, "c4444444444a");
+  const three = await run(dir, {}, { publish: published("e5555555555a", { merged: true }) }, ME);
+  assert.equal(three.sent.parent, "c4444444444a");
   assert.equal(pinOf(dir).deployed_sha, "c4444444444a");
   // --space naming another space: the pin's sha is not its base.
-  const other = await run(dir, { space: "99999999-2222-4333-8444-555555555555" }, { deploy: published("06666666666a") }, ME);
-  assert.equal(other.sent.base_sha, undefined);
+  const other = await run(dir, { space: "99999999-2222-4333-8444-555555555555" }, { publish: published("06666666666a") }, ME);
+  assert.equal(other.sent.parent, undefined);
 });
 
 test("--base latest names the live version just read: the files replace it, said as such", async () => {
   const dir = page({ space: SPACE });
-  const { sent, r, names } = await run(dir, { base: "latest" }, { list_versions: byOther(), deploy: published("rep777777777") }, ME);
-  assert.equal(sent.base_sha, "live22222222");
+  const { sent, r, names } = await run(dir, { base: "latest" }, { list_versions: byOther(), publish: published("rep777777777") }, ME);
+  assert.equal(sent.parent, "live22222222");
   assert.equal(r.replaced, "live22222222");
   assert.equal(r.base_latest, true);
   assert.ok(!names.includes("list_files"));
@@ -205,25 +210,25 @@ test("the client never sends a refusal again; rate_limited once, after its retry
   for (const code of ["conflict", "error", "forbidden", "invalid", "would_drop_files", "index_shrunk", "placeholder_page", "stop_retrying"]) {
     n = 0;
     answers.push(text({ error: code, message: `no (${code})` }, true));
-    await assert.rejects(c.call("deploy", {}), (e) => e.refusal.code === code && e.message === `${code}: no (${code})`);
+    await assert.rejects(c.call("create_version", {}), (e) => e.refusal.code === code && e.message === `${code}: no (${code})`);
     assert.equal(n, 1, code);
-    // The same word as an answer (deploy's refusals aren't isError): handed back, not retried.
+    // The same word as an answer (today's tools' refusals weren't isError): handed back, not retried.
     n = 0;
     answers.push(text({ error: code, message: "no" }, false));
-    assert.equal((await c.call("deploy", {})).error, code);
+    assert.equal((await c.call("create_version", {})).error, code);
     assert.equal(n, 1);
   }
   n = 0;
   answers.push(text({ error: "rate_limited", message: "slow down", retry_after: 3 }, true), text({ error: "rate_limited", message: "slow down", retry_after: 3 }, true));
-  await assert.rejects(c.call("deploy", {}), (e) => e.refusal.code === "rate_limited");
+  await assert.rejects(c.call("create_version", {}), (e) => e.refusal.code === "rate_limited");
   assert.equal(n, 2, "one retry, then the refusal");
   assert.deepEqual(waits, [3000]);
   n = 0;
   answers.push(text({ error: "rate_limited", message: "tomorrow", retry_after: 3600 }, true));
-  await assert.rejects(c.call("deploy", {}), (e) => e.refusal.retry_after === 3600);
+  await assert.rejects(c.call("create_version", {}), (e) => e.refusal.retry_after === 3600);
   assert.equal(n, 1, "a long wait is not waited out");
   answers.push(text({ error: "rate_limited", retry_after: 1 }, false), text({ uuid: "u", url: "x" }, false));
-  assert.equal((await c.call("deploy", {})).uuid, "u");
+  assert.equal((await c.call("create_version", {})).uuid, "u");
 });
 
 // ---------------------------------------------------------------- end to end, through bin/spacesheep.js
@@ -242,8 +247,8 @@ function server(answer) {
       if (m.method === "notifications/initialized") return send(202);
       if (m.method === "initialize") return send(200, { jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "t", version: "0" } } });
       const { name } = m.params;
-      if (name === "stage_begin") return send(200, { jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: JSON.stringify({ upload_url: `http://127.0.0.1:${s.address().port}/up`, plan: "pro", limits: { max_files: 12000 } }) }] } });
-      if (name === "deploy") deploys.push(m.params.arguments);
+      if (name === "create_upload") return send(200, { jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: JSON.stringify({ upload: { id: "u1", upload_url: `http://127.0.0.1:${s.address().port}/up` }, preflight: [], already_staged: [] }) }] } });
+      if (PUBLISH.has(name)) deploys.push(m.params.arguments);
       return send(200, { jsonrpc: "2.0", id: m.id, result: answer(name) });
     });
   });
@@ -265,7 +270,7 @@ test("end to end: stop_retrying prints the server's message as it is and exits 4
   const env = { SPACESHEEP_ORIGIN: origin, SPACESHEEP_KEY: "ss_test", SPACESHEEP_CONFIG_DIR: tmp(), HOME: tmp() };
   try {
     const said = "This deploy was refused 5 times in 10 minutes with the same answer, so the server stops taking it. Nothing was deployed.";
-    answer = { content: [{ type: "text", text: JSON.stringify({ error: "stop_retrying", message: said }) }] };
+    answer = { isError: true, content: [{ type: "text", text: JSON.stringify({ code: "stop_retrying", message: said, violations: [] }) }] };
     const dir = page();
     const stop = await cli(["deploy", dir], env, dir);
     assert.equal(stop.code, 4, stop.err);

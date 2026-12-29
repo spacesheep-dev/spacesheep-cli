@@ -132,6 +132,15 @@ test("spacesheep.yaml's makes: is one line of up to 140 characters", () => {
   assert.deepStrictEqual([long.ok, long.problems], [false, ["spacesheep.yaml: makes is over 140 characters"]]);
 });
 
+test("spacesheep.yaml's space: is a space's address or its link", () => {
+  for (const space of ["@ana/hello", "https://spacesheep.dev/@ana/hello"]) {
+    const ok = lint(write({ ...skill(), "my-skill/spacesheep.yaml": `space: "${space}"\n` }));
+    assert.strictEqual(ok.ok, true, ok.problems.join("; "));
+  }
+  const bad = lint(write({ ...skill(), "my-skill/spacesheep.yaml": "space: hello\n" }));
+  assert.deepStrictEqual([bad.ok, bad.problems], [false, ['spacesheep.yaml: space must be a space\'s address in quotes, like "@you/its-name", or its link']]);
+});
+
 test("the three refusals are the import's words, and refuse", () => {
   const none = lint(write({ "README.md": "# Nothing\n", "docs/a.md": "a\n" }));
   assert.deepStrictEqual([none.ok, none.problems], [false, [SAID.none]]);

@@ -20,15 +20,12 @@ test("only a big site says it is checking with the server", () => {
 });
 
 test("a refused preflight names every wall and says nothing was uploaded", () => {
-  const msg = preflightError({ preflight: { ok: false, problems: [
-    { error: "text_payload_too_large", message: "52.7 MB of pages" },
-    { error: "worker_restricted", message: "root worker.js", paths: ["worker.js"] },
-  ] } });
+  // create_upload's preflight: one sentence per reason the publish would refuse.
+  const msg = preflightError({ upload: { upload_url: "x" }, preflight: ["52.7 MB of pages is over the text budget.", "A root worker.js can't be published from this account (worker.js)."] });
   assert.match(msg, /nothing was uploaded/);
-  assert.match(msg, /text_payload_too_large: 52\.7 MB/);
-  assert.match(msg, /worker_restricted: root worker\.js \(worker\.js\)/);
-  assert.equal(preflightError({ preflight: { ok: true, problems: [] } }), null);
-  assert.equal(preflightError({ upload_url: "x" }), null);
+  assert.match(msg, /\n  • 52\.7 MB of pages is over the text budget\.\n  • A root worker\.js can't be published from this account \(worker\.js\)\.$/);
+  assert.equal(preflightError({ upload: { upload_url: "x" }, preflight: [], already_staged: [] }), null);
+  assert.equal(preflightError({ upload: { upload_url: "x" } }), null);
 });
 
 test("a deploy refusal is an error, never 'Created undefined'", () => {
@@ -76,9 +73,10 @@ test("stageAll skips what is staged, waits out a 429, and renews an expired link
       res.end(JSON.stringify({ path: p, sha: stagedSha(p, Buffer.concat(body)), size: 1 }));
     });
   }, async (base) => {
-    const client = { call: async () => ({ upload_url: `${base}/new/tok` }) };
+    const asked = [];
+    const client = { call: async (name, args) => { asked.push([name, args]); return { upload: { upload_url: `${base}/new/tok` } }; } };
     const logs = [];
-    const out = await stageAll(client, files, (l) => logs.push(l), { upload_url: `${base}/old/tok` }, {
+    const out = await stageAll(client, files, (l) => logs.push(l), { upload: { upload_url: `${base}/old/tok` } }, {
       alreadyStaged: [files[0].sha, files[1].sha],
     });
     assert.equal(out.length, 5);
@@ -87,6 +85,7 @@ test("stageAll skips what is staged, waits out a 429, and renews an expired link
     assert.ok(logs.includes(`  = ${files[0].path} unchanged`), logs.join("\n"));
     assert.ok(logs.includes(`  = ${files[1].path} unchanged`));
     assert.ok(logs.some((l) => /upload rate limit .* resuming in 1 min/.test(l)), logs.join("\n"));
+    assert.deepEqual(asked, [["create_upload", {}]], "the expired link is renewed once, with create_upload");
   });
 });
 
@@ -95,7 +94,7 @@ test("a failed upload says what is staged and that a rerun uploads only the rest
   await withServer((req, res) => { req.resume(); req.on("end", () => { res.writeHead(413); res.end(JSON.stringify({ error: "file too large" })); }); },
     async (base) => {
       await assert.rejects(
-        stageAll({ call: async () => ({}) }, files, () => {}, { upload_url: `${base}/t` }),
+        stageAll({ call: async () => ({}) }, files, () => {}, { upload: { upload_url: `${base}/t` } }),
         /upload of f0\.txt failed: file too large\. 0 file\(s\) are staged .* uploads only the rest/,
       );
     });
