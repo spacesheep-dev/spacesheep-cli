@@ -117,7 +117,7 @@ test("the same files with new metadata go out, built on the live version", async
   const { sent, calls, r } = await run(page(), { space: SPACE, title: "Q3 final" }, { list_versions: byOther(), list_files: filesOf([["index.html", HTML]]), publish: published("meta44444444"), update_space: renamed }, ME);
   assert.equal(sent.parent, "live22222222");
   assert.equal(sent.title, undefined, "create_version takes no title");
-  assert.deepEqual(calls.at(-1), ["update_space", { space: SPACE, title: "Q3 final" }]);
+  assert.deepEqual(calls.slice(-2), [["update_space", { space: SPACE, title: "Q3 final" }], ["update_space", { space: SPACE, slug: "Q3 final" }]], "a new title moves the address with it");
   assert.equal(r.space.title, "Q3 final");
 });
 

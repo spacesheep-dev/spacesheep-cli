@@ -1,7 +1,7 @@
 "use strict";
 // deploy on the calls that replaced the old tools (1.49): create_upload for the upload link,
 // create_space for a new space, create_version for an update, update_space for a new title,
-// emoji or description. The old `stage_begin` and `deploy` names are never called, and what
+// emoji or description, and (owner only, a call of its own) a new address or organization. The old `stage_begin` and `deploy` names are never called, and what
 // the command prints (and --json says) keeps the old answer's names: url, uuid, sha, is_update.
 const test = require("node:test");
 const assert = require("node:assert");
@@ -89,15 +89,15 @@ test("a new space: create_upload with the file list, then create_space in its ow
   assert.equal(savedBase({ origin: ORIGIN, space: SPACE.id, dir }), "aaa111aaa111");
 });
 
-test("an update: create_version on the pinned space with its parent, then update_space for the new title, emoji and description", async () => {
+test("an update: create_version on the pinned space with its parent, then update_space for the new words, then its address and org", async () => {
   const dir = page({ space: SPACE.id, url: SPACE.url, page_title: "Q3" });
   await run(dir, {}, { list_versions: null, create_version: { version: { id: "bbb222bbb222" }, space: SPACE, outcome: "saved" } });
   const renamed = { ...SPACE, title: "Q3 final", emoji: "📈" };
   const { r, calls, names } = await run(dir, { title: "Q3 final", emoji: "📈", description: "Final", slug: "q3", org: "acme", visibility: "public" }, {
     create_version: { version: { id: "ccc333ccc333" }, space: SPACE, outcome: "saved" },
-    update_space: { space: renamed },
+    update_space: (args) => ({ space: args.slug ? { ...renamed, name: "@y/q3", url: SPACE.url } : renamed }),
   });
-  assert.deepEqual(names, ["create_upload", "create_version", "update_space"]);
+  assert.deepEqual(names, ["create_upload", "create_version", "update_space", "update_space"]);
   assert.deepEqual(Object.keys(calls[0][1]).sort(), ["files", "space", "title"], "an update's upload names the space, not a visibility");
   const [, sent] = calls[1];
   assert.equal(sent.space, SPACE.id);
@@ -105,32 +105,81 @@ test("an update: create_version on the pinned space with its parent, then update
   assert.equal(sent.label, "Deploy from CLI");
   for (const k of ["title", "emoji", "description", "slug", "org", "visibility", "team", "uuid", "base_sha", "version_name", "session"]) assert.equal(k in sent, false, `create_version takes no ${k}`);
   assert.deepEqual(calls[2][1], { space: SPACE.id, title: "Q3 final", emoji: "📈", description: "Final" });
+  assert.deepEqual(calls[3][1], { space: SPACE.id, slug: "q3", org: "acme" }, "--slug wins over the title's; --org goes with it");
   assert.equal(r.is_update, true);
   assert.equal(r.sha, "ccc333ccc333");
   assert.equal(r.uuid, SPACE.id);
   assert.equal(r.space.title, "Q3 final");
-  assert.deepEqual(r.warnings, ["--org is for a new space: this update leaves 11111111-2222-4333-8444-555555555555 where it is."], "the same slug says nothing");
+  assert.equal(r.warnings, undefined, "nothing refused, nothing said");
   assert.equal(savedBase({ origin: ORIGIN, space: SPACE.id, dir }), "ccc333ccc333");
 });
 
-test("an update's other slug is said, and a refused rename never fails the published version", async () => {
+test("a refused rename or move never fails the published version, and each is said", async () => {
   const dir = page({ space: SPACE.id });
   const { r } = await run(dir, { slug: "q4", title: "Q4", base: "bbb222bbb222" }, {
     create_version: { version: { id: "ddd444ddd444" }, space: SPACE, outcome: "saved" },
-    update_space: () => { throw Object.assign(new Error("A space needs a title."), { info: { code: "invalid", message: "A space needs a title.", violations: [] } }); },
+    update_space: (args) => {
+      const why = args.slug ? "Only the owner can change who can open a space, its address or where it lives." : "A space needs a title.";
+      throw Object.assign(new Error(why), { info: { code: args.slug ? "forbidden" : "invalid", message: why, violations: [] } });
+    },
   });
   assert.equal(r.sha, "ddd444ddd444");
   assert.equal(r.url, SPACE.url);
   assert.match(r.warnings[0], /^the new title wasn't saved \(A space needs a title\.\): the version was published/);
-  assert.equal(r.warnings[1], `--slug is for a new space: this update keeps its address, ${SPACE.url}.`);
+  assert.equal(r.warnings[1], `--slug wasn't applied (Only the owner can change who can open a space, its address or where it lives.): the version was published at ${SPACE.url}.`);
+});
+
+test("a new title moves the address with it, as the old deploy did; an editor's keeps the link, said nothing", async () => {
+  const dir = page({ space: SPACE.id });
+  const moved = { ...SPACE, title: "Q4 plan", name: "@y/q4-plan", url: "https://spacesheep.dev/@y/q4-plan" };
+  const owner = await run(dir, { title: "Q4 plan", base: "bbb222bbb222" }, {
+    create_version: { version: { id: "ddd444ddd444" }, space: SPACE, outcome: "saved" },
+    update_space: (args) => ({ space: args.slug ? moved : { ...SPACE, title: "Q4 plan" } }),
+  });
+  assert.deepEqual(owner.calls.filter(([n]) => n === "update_space").map(([, a]) => a), [{ space: SPACE.id, title: "Q4 plan" }, { space: SPACE.id, slug: "Q4 plan" }]);
+  assert.equal(owner.r.url, moved.url);
+  const editor = await run(dir, { title: "Q4 plan", base: "bbb222bbb222" }, {
+    create_version: { version: { id: "eee444eee444" }, space: SPACE, outcome: "saved" },
+    update_space: (args) => {
+      if (!args.slug) return { space: { ...SPACE, title: "Q4 plan" } };
+      throw Object.assign(new Error("Only the owner can change…"), { info: { code: "forbidden", message: "Only the owner can change…", violations: [] } });
+    },
+  });
+  assert.equal(editor.r.url, SPACE.url);
+  assert.equal(editor.r.warnings, undefined);
+  // The same title as now moves nothing: no second call.
+  const same = await run(dir, { title: "Q3", base: "bbb222bbb222" }, {
+    create_version: { version: { id: "fff444fff444" }, space: SPACE, outcome: "saved" },
+    update_space: { space: SPACE },
+  });
+  assert.deepEqual(same.calls.filter(([n]) => n === "update_space").map(([, a]) => a), [{ space: SPACE.id, title: "Q3" }]);
+});
+
+test("--org '' on an update makes the space personal", async () => {
+  const dir = page({ space: SPACE.id });
+  const { calls } = await run(dir, { org: "", base: "bbb222bbb222" }, {
+    create_version: { version: { id: "ddd444ddd444" }, space: SPACE, outcome: "saved" },
+    update_space: { space: SPACE },
+  });
+  assert.deepEqual(calls.filter(([n]) => n === "update_space").map(([, a]) => a), [{ space: SPACE.id, org: "" }]);
 });
 
 test("a merged save says so and keeps the version it was built on as the folder's base", async () => {
   const dir = page({ space: SPACE.id });
   const { r } = await run(dir, { base: "bbb222bbb222" }, { create_version: { version: { id: "eee555eee555" }, space: SPACE, outcome: "merged" } });
-  assert.deepEqual(r.merged, { outcome: "merged", base_sha: "bbb222bbb222" });
+  assert.deepEqual(r.merged, { outcome: "merged", merged: [], kept: [], base_sha: "bbb222bbb222" });
   assert.equal(r.outcome, "merged");
   assert.equal(savedBase({ origin: ORIGIN, space: SPACE.id, dir }), "bbb222bbb222");
+});
+
+test("a merge with no base sent keeps the base the server took, so the folder isn't held", async () => {
+  const dir = page({ space: SPACE.id });
+  const { r } = await run(dir, {}, {
+    list_versions: null,
+    create_version: { version: { id: "eee555eee555" }, space: SPACE, outcome: "merged", merged_files: ["index.html"], kept_files: ["logo.svg"], merge_base: "abc123abc123" },
+  });
+  assert.deepEqual(r.merged, { outcome: "merged", merged: ["index.html"], kept: ["logo.svg"], base_sha: "abc123abc123" });
+  assert.equal(savedBase({ origin: ORIGIN, space: SPACE.id, dir }), "abc123abc123");
 });
 
 test("a refused preflight stops before any upload or publish", async () => {
@@ -156,14 +205,26 @@ test("the new answers read as the old names", () => {
     { uuid: SPACE.id, url: SPACE.url, sha: "aaa111aaa111", is_update: false, team: { id: "t-1", name: "Acme" }, lives_in: "Acme: its members can view it." });
   const v = publishedAs({ version: { id: "fff666fff666" }, space: SPACE, outcome: "replayed" }, true);
   assert.equal(v.sha, "fff666fff666");
-  assert.deepEqual(v.merged, { outcome: "replayed" });
+  assert.deepEqual(v.merged, { outcome: "replayed", merged: [], kept: [] });
   assert.equal(publishedAs({ version: { id: "x" }, space: SPACE, outcome: "saved" }, true).merged, undefined);
+});
+
+test("the server's warnings, lives_in and talk ride through", () => {
+  const r = publishedAs({ space: SPACE, warnings: ["Image hero.png has no alt text."], lives_in: "Acme (12 members, acme.com): its members can view it.", talk: "Talk is on." }, false);
+  assert.deepEqual(r.warnings, ["Image hero.png has no alt text."]);
+  assert.equal(r.lives_in, "Acme (12 members, acme.com): its members can view it.");
+  assert.equal(r.talk, "Talk is on.");
+  const none = publishedAs({ space: SPACE, warnings: [], lives_in: "", talk: "" }, false);
+  assert.equal(none.warnings, undefined);
+  assert.match(none.lives_in, /^Personal: in no team/);
+  assert.equal(none.talk, undefined);
 });
 
 // ---------------------------------------------------------------- what the command prints
 
 function server(answers) {
   const seen = [];
+  const table = new Map(Object.entries(answers));
   const s = http.createServer((req, res) => {
     let body = "";
     req.on("data", (d) => { body += d; });
@@ -176,7 +237,7 @@ function server(answers) {
       if (m.method === "initialize") return send(200, { jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "t", version: "0" } } });
       const { name, arguments: args } = m.params;
       seen.push(name);
-      const a = name === "create_upload" ? { ...UPLOAD, upload: { ...UPLOAD.upload, upload_url: `http://127.0.0.1:${s.address().port}/up` } } : answers[name];
+      const a = name === "create_upload" ? { ...UPLOAD, upload: { ...UPLOAD.upload, upload_url: `http://127.0.0.1:${s.address().port}/up` } } : table.get(name);
       if (a === undefined) return send(200, { jsonrpc: "2.0", id: m.id, result: { isError: true, content: [{ type: "text", text: `Tool ${name} not found` }] } });
       const answer = typeof a === "function" ? a(args) : a;
       // As the server's door answers (packages/mcp/src/doors/register.ts toolResult): JSON text and structuredContent.
